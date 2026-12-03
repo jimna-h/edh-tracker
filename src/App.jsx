@@ -293,7 +293,7 @@ const QuadrantWrapper = ({ children, isFlipped, isOut, artUrl, artUrlPartner, is
   );
 };
 
-const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDataMap, onUpdate, onSetFirst, firstSeatIndex, onResetAll }) => {
+const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = false, playerDataMap, onUpdate, onSetFirst, firstSeatIndex, onResetAll }) => {
   const dialogs = useDialog();
   const [step, setStep] = useState(0); 
   const [tempColors, setTempColors] = useState([]);
@@ -471,10 +471,30 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
           <SelectionCarousel axisSwapped={axisSwapped}
             title="Borrow From?" 
             isFlipped={isFlipped} 
-            options={playerDataMap.filter(p => p.player_name !== seat.name).map(p => ({ name: p.player_name, artUrl: p.pfp }))}
+            options={[
+              ...playerDataMap.filter(p => p.player_name !== seat.name).map(p => ({ name: p.player_name, artUrl: p.pfp })),
+              ...tableSeats.flatMap((source, sourceId) => sourceId !== id && source.name === 'Guest' && source.deck
+                ? [{
+                    name: `Guest · Seat ${source.order || sourceId + 1}`,
+                    artUrl: source.artUrl,
+                    isGuest: true,
+                    guestDeck: source,
+                  }]
+                : []),
+            ]}
             twoRows
             onBack={handleBack} 
             onSelect={(val) => { 
+              if (val.isGuest) {
+                onUpdate(id, 'deckOwner', 'Guest');
+                onUpdate(id, 'deck', val.guestDeck.deck || val.guestDeck.colors || 'Guest');
+                onUpdate(id, 'deckId', null);
+                onUpdate(id, 'artUrl', val.guestDeck.artUrl || '');
+                onUpdate(id, 'artUrlPartner', val.guestDeck.artUrlPartner || '');
+                onUpdate(id, 'colors', val.guestDeck.colors || '');
+                setStep(3);
+                return;
+              }
               onUpdate(id, 'deckOwner', typeof val === 'object' ? val.name : val); 
               setStep(6); 
             }} 
@@ -486,6 +506,22 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
             isFlipped={isFlipped} 
             options={(playerDataMap.find(p => p.player_name === seat.deckOwner)?.decks || []).filter(d => !d.exclude && !d.archived).map(d => ({ ...d, name: d.nickname?.trim() || d.deck }))}
             twoRows
+            extraButton={
+              <button onClick={async () => {
+                const deckName = await dialogs.prompt({ title: 'Other Deck', message: `A deck ${seat.deckOwner} owns that isn't in their list.`, placeholder: 'Deck name', confirmLabel: 'Next', autoCapitalize: 'words' });
+                if (deckName === null) return;
+                onUpdate(id, 'deck', deckName.trim() || 'Other');
+                onUpdate(id, 'deckId', null);
+                onUpdate(id, 'artUrl', '');
+                onUpdate(id, 'artUrlPartner', '');
+                onUpdate(id, 'colors', '');
+                setTempColors([]);
+                setStep(4);
+              }}
+                className="px-6 md:px-8 py-1 md:py-2 bg-white/10 rounded-full text-[10px] md:text-[12px] font-black uppercase tracking-widest text-white hover:bg-white/20 transition-colors backdrop-blur-sm whitespace-nowrap">
+                + Other
+              </button>
+            }
             onBack={handleBack} 
             onSelect={(val) => { 
               onUpdate(id, 'deck', val.nickname?.trim() || val.deck);
@@ -549,6 +585,7 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
 // resetting) whenever any other seat updates.
 const SetupQuadrant = React.memo(SetupQuadrantInner, (prev, next) => (
   prev.seat === next.seat &&
+  prev.tableSeats === next.tableSeats &&
   prev.isFlipped === next.isFlipped &&
   prev.axisSwapped === next.axisSwapped &&
   prev.playerDataMap === next.playerDataMap &&
@@ -2114,7 +2151,7 @@ export default function App() {
             const fix = tableLayout === 'cross' ? crossRotationFix[cfg.area] : null;
             const content = !gameStarted ?
               <SetupQuadrant
-                id={i} seat={s} isFlipped={cfg.flipped}
+                id={i} seat={s} tableSeats={seats} isFlipped={cfg.flipped}
                 axisSwapped={!!(fix && fix.deg !== 180)}
                 playerDataMap={playerDataMap} onUpdate={updateSeat}
                 onSetFirst={handleSetFirst} firstSeatIndex={firstSeatIndex}
