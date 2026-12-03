@@ -472,8 +472,7 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
             title="Borrow From?" 
             isFlipped={isFlipped} 
             options={[
-              ...playerDataMap.filter(p => p.player_name !== seat.name).map(p => ({ name: p.player_name, artUrl: p.pfp })),
-              ...tableSeats.flatMap((source, sourceId) => sourceId !== id && source.name === 'Guest' && source.deck
+              ...tableSeats.flatMap((source, sourceId) => sourceId !== id && source.name === 'Guest'
                 ? [{
                     name: `Guest · Seat ${source.order || sourceId + 1}`,
                     artUrl: source.artUrl,
@@ -481,6 +480,7 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
                     guestDeck: source,
                   }]
                 : []),
+              ...playerDataMap.filter(p => p.player_name !== seat.name).map(p => ({ name: p.player_name, artUrl: p.pfp })),
             ]}
             twoRows
             onBack={handleBack} 
@@ -492,7 +492,12 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
                 onUpdate(id, 'artUrl', val.guestDeck.artUrl || '');
                 onUpdate(id, 'artUrlPartner', val.guestDeck.artUrlPartner || '');
                 onUpdate(id, 'colors', val.guestDeck.colors || '');
-                setStep(3);
+                if (val.guestDeck.deck) {
+                  setStep(3);
+                } else {
+                  setTempColors([]);
+                  setStep(4);
+                }
                 return;
               }
               onUpdate(id, 'deckOwner', typeof val === 'object' ? val.name : val); 
