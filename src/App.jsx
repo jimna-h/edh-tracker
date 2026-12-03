@@ -293,25 +293,24 @@ const QuadrantWrapper = ({ children, isFlipped, isOut, artUrl, artUrlPartner, is
   );
 };
 
-const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDataMap, onUpdate, onSetFirst, firstSeatIndex, onResetAll, mulliganType, onSetMulligan }) => {
+const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDataMap, onUpdate, onSetFirst, firstSeatIndex, onResetAll }) => {
   const dialogs = useDialog();
   const [step, setStep] = useState(0); 
   const [tempColors, setTempColors] = useState([]);
   
   const playerOptions = playerDataMap.filter(p => p.player_name !== 'Precons').map(p => ({
     name: p.player_name,
+    playerId: p.playerId,
     artUrl: p.pfp
   }));
   const players = playerOptions;
 
   const playerEntry = playerDataMap.find(p => p.player_name === seat.name) || { decks: [], pfp: '' };
   const rawDecks = (playerEntry.decks || []).filter(d => !d.exclude && !d.archived);
-  const decks = rawDecks;
-  const mulliganOptions = ["London", "Vegas", "3 Piles of 4", "10 Put Back 3", "Other"];
-
+  const decks = rawDecks.map(d => ({ ...d, name: d.nickname?.trim() || d.deck }));
   useEffect(() => {
     if (firstSeatIndex !== null && seat.order !== '' && step === 0) {
-      setStep(1);
+      setStep(seat.name ? 2 : 1);
     } else if (firstSeatIndex === null) {
       setStep(0);
     }
@@ -323,12 +322,16 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
       onResetAll();
     } else if (step === 2) {
       onUpdate(id, 'name', '');
+      onUpdate(id, 'playerId', null);
+      onUpdate(id, 'deckId', null);
       setStep(1);
     } else if (step === 3 || step === 4 || step === 5 || step === 6 || step === 8) {
       onUpdate(id, 'artUrl', '');
       onUpdate(id, 'colors', '');
+      if (step === 3) onUpdate(id, 'deckId', null);
       if (step === 6) {
         onUpdate(id, 'deckOwner', '');
+        onUpdate(id, 'deckId', null);
         setStep(1);
       } else if (step === 5) {
         onUpdate(id, 'deckOwner', '');
@@ -357,30 +360,7 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
           </div>
         )}
 
-        {step >= 1 && !mulliganType && (
-          seat.order === 4 ? (
-            <SelectionCarousel axisSwapped={axisSwapped}
-              title="Select Mulligan (Last Player)" 
-              isFlipped={isFlipped} 
-              options={mulliganOptions} 
-              onBack={onResetAll} 
-              onSelect={async (val) => {
-                if (val !== "Other") { onSetMulligan(val); return; }
-                const typed = await dialogs.prompt({ title: 'Mulligan Type', placeholder: 'Mulligan rule', confirmLabel: 'Save', autoCapitalize: 'words' });
-                onSetMulligan(typed?.trim() || "Other");
-              }} 
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center">
-              <div className="text-center animate-pulse">
-                <p className="text-white/20 font-black text-[10px] md:text-xs uppercase tracking-[0.4em]">Waiting for Seat 4</p>
-                <p className="text-white/40 font-black text-lg md:text-2xl uppercase">Choosing Mulligan...</p>
-              </div>
-            </div>
-          )
-        )}
-
-        {step === 1 && mulliganType && (
+        {step === 1 && (
           <SelectionCarousel axisSwapped={axisSwapped}
             title={`Seat ${seat.order}`} 
             isFlipped={isFlipped} 
@@ -388,13 +368,15 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
             twoRows
             onBack={handleBack} 
             extraButton={
-              <button onClick={() => { onUpdate(id, 'name', 'Guest'); onUpdate(id, 'pfpUrl', ''); setStep(2); }}
+              <button onClick={() => { onUpdate(id, 'name', 'Guest'); onUpdate(id, 'playerId', null); onUpdate(id, 'deckId', null); onUpdate(id, 'pfpUrl', ''); setStep(2); }}
                 className="px-6 md:px-8 py-1 md:py-2 bg-white/10 rounded-full text-[10px] md:text-[12px] font-black uppercase tracking-widest text-white hover:bg-white/20 transition-colors backdrop-blur-sm whitespace-nowrap">
                 + Guest
               </button>
             }
             onSelect={(val) => { 
               onUpdate(id, 'name', val.name); 
+              onUpdate(id, 'playerId', val.playerId ?? null);
+              onUpdate(id, 'deckId', null);
               onUpdate(id, 'pfpUrl', val.artUrl); 
               setStep(2); 
             }} 
@@ -417,11 +399,14 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
                 <button onClick={async () => {
                   if (seat.name === 'Guest') {
                     onUpdate(id, 'deck', '');
+                    onUpdate(id, 'deckId', null);
                     setStep(4);
                   } else {
                     const deckName = await dialogs.prompt({ title: 'Other Deck', message: "A deck that isn't in your list.", placeholder: 'Deck name', confirmLabel: 'Next', autoCapitalize: 'words' });
                     if (deckName === null) return;
-                    onUpdate(id, 'deck', deckName.trim() || "Other"); setStep(4);
+                    onUpdate(id, 'deck', deckName.trim() || "Other");
+                    onUpdate(id, 'deckId', null);
+                    setStep(4);
                   }
                 }}
                   className="px-6 md:px-8 py-1 md:py-2 bg-white/10 rounded-full text-[10px] md:text-[12px] font-black uppercase tracking-widest text-white hover:bg-white/20 transition-colors backdrop-blur-sm whitespace-nowrap">
@@ -430,7 +415,8 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
               </>
             }
             onSelect={(val) => { 
-              onUpdate(id, 'deck', val.deck); 
+              onUpdate(id, 'deck', val.nickname?.trim() || val.deck);
+              onUpdate(id, 'deckId', val.id ?? null);
               onUpdate(id, 'artUrl', val.artUrl); 
               onUpdate(id, 'artUrlPartner', val.artUrlPartner || '');
               onUpdate(id, 'colors', val.colors || ''); 
@@ -488,22 +474,6 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
             options={playerDataMap.filter(p => p.player_name !== seat.name).map(p => ({ name: p.player_name, artUrl: p.pfp }))}
             twoRows
             onBack={handleBack} 
-            extraButton={
-              <button onClick={async () => {
-                const strangerName = (await dialogs.prompt({ title: 'Borrowing From', message: "Someone who isn't a tracked player.", placeholder: 'Their name', confirmLabel: 'Next', autoCapitalize: 'words' }))?.trim();
-                if (!strangerName) return;
-                const deckName = await dialogs.prompt({ title: 'Deck Name', message: `The deck you're borrowing from ${strangerName}.`, placeholder: 'Deck name', confirmLabel: 'Next', autoCapitalize: 'words' });
-                if (deckName === null) return;
-                onUpdate(id, 'deckOwner', strangerName);
-                onUpdate(id, 'deck', deckName.trim() || 'Borrowed Deck');
-                onUpdate(id, 'artUrl', '');
-                onUpdate(id, 'artUrlPartner', '');
-                setStep(4);
-              }}
-                className="px-6 md:px-8 py-1 md:py-2 bg-white/10 rounded-full text-[10px] md:text-[12px] font-black uppercase tracking-widest text-white hover:bg-white/20 transition-colors backdrop-blur-sm whitespace-nowrap">
-                + Stranger
-              </button>
-            }
             onSelect={(val) => { 
               onUpdate(id, 'deckOwner', typeof val === 'object' ? val.name : val); 
               setStep(6); 
@@ -514,11 +484,12 @@ const SetupQuadrantInner = ({ id, seat, isFlipped, axisSwapped = false, playerDa
           <SelectionCarousel axisSwapped={axisSwapped}
             title={`${seat.deckOwner}'s Decks`} 
             isFlipped={isFlipped} 
-            options={(playerDataMap.find(p => p.player_name === seat.deckOwner)?.decks || []).filter(d => !d.exclude && !d.archived)}
+            options={(playerDataMap.find(p => p.player_name === seat.deckOwner)?.decks || []).filter(d => !d.exclude && !d.archived).map(d => ({ ...d, name: d.nickname?.trim() || d.deck }))}
             twoRows
             onBack={handleBack} 
             onSelect={(val) => { 
-              onUpdate(id, 'deck', val.deck); 
+              onUpdate(id, 'deck', val.nickname?.trim() || val.deck);
+              onUpdate(id, 'deckId', val.id ?? null);
               onUpdate(id, 'artUrl', val.artUrl); 
               onUpdate(id, 'artUrlPartner', val.artUrlPartner || '');
               onUpdate(id, 'colors', val.colors || ''); 
@@ -581,8 +552,7 @@ const SetupQuadrant = React.memo(SetupQuadrantInner, (prev, next) => (
   prev.isFlipped === next.isFlipped &&
   prev.axisSwapped === next.axisSwapped &&
   prev.playerDataMap === next.playerDataMap &&
-  prev.firstSeatIndex === next.firstSeatIndex &&
-  prev.mulliganType === next.mulliganType
+  prev.firstSeatIndex === next.firstSeatIndex
 ));
 
 // A tiny haptic tick per counter change, where supported. Android Chrome implements
@@ -772,7 +742,7 @@ const StatPicker = ({ label, color, onConfirm, onBack }) => {
 
       {/* Big colored label, pointerEvents none */}
       <div style={{ flex: '0 0 auto', position: 'relative', zIndex: 1, pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '4px 8px' }}>
-        <span style={{ fontSize: 'clamp(28px, 9vw, 52px)', fontWeight: 900, color: color, textTransform: 'uppercase', letterSpacing: '0.25em', userSelect: 'none', textShadow: `0 0 30px ${color}, 0 2px 8px rgba(0,0,0,0.8)` }}>
+        <span style={{ fontSize: label.includes('Other Mana') ? 'clamp(18px, 5.5vw, 36px)' : 'clamp(28px, 9vw, 52px)', fontWeight: 900, color: color, textTransform: 'uppercase', letterSpacing: label.includes('Other Mana') ? '0.12em' : '0.25em', userSelect: 'none', textShadow: `0 0 30px ${color}, 0 2px 8px rgba(0,0,0,0.8)` }}>
           {label.replace('Final ', '')}
         </span>
       </div>
@@ -1028,7 +998,7 @@ const Quadrant = ({ id, seatIndex, player, isFlipped, tableLayout = 'grid', onLo
   const [cmdModal, setCmdModal] = useState(null);
   const isLargeScreen = useIsLargeScreen();
 
-  const statColors = ['#1a4a1a', '#5c3d1e', '#4a7a2a'];
+  const statColors = ['#1a4a1a', '#5c3d1e'];
 
   const life = player.stats.life ?? 40;
   const isLow = life <= 10;
@@ -1217,7 +1187,7 @@ const Quadrant = ({ id, seatIndex, player, isFlipped, tableLayout = 'grid', onLo
             <div style={{ position: 'relative', zIndex: 1, width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <StatPicker
                 key={player.step}
-                label={['Final Lands', 'Final Rocks', 'Final Dorks'][player.step]}
+                label={['Final Lands', 'Final Other Mana Sources'][player.step]}
                 color={statColors[player.step]}
                 onConfirm={(val) => onLose(id, val)}
                 onBack={() => onBackStep(id)}
@@ -1335,15 +1305,23 @@ export default function App() {
     setDialog(next);
     d.resolve(result);
   };
-  const [mulliganType, setMulliganType] = useState(() => cachedGame.mulliganType ?? '');
   
   const clockwiseOrder = [0, 1, 3, 2];
 
-  const initialSeats = Array(4).fill(null).map((_, i) => ({ 
-    id: i, name: '', deck: '', artUrl: '', artUrlPartner: '', colors: '', deckOwner: '', status: 'active', step: 0, order: '',
-    stats: { startLands: 3, lands: 0, rocks: 0, dorks: 0, turnDied: 0, life: 40, cmdDamage: {} } 
+  const initialSeats = Array(4).fill(null).map((_, i) => ({
+    id: i, name: '', playerId: null, pfpUrl: '',
+    deck: '', deckId: null, artUrl: '', artUrlPartner: '', colors: '', deckOwner: '', status: 'active', step: 0, order: '',
+    stats: { startLands: 3, lands: 0, otherManaSources: 0, turnDied: 0, life: 40, cmdDamage: {} }
   }));
-  const [seats, setSeats] = useState(() => cachedGame.seats ?? initialSeats);
+  const [seats, setSeats] = useState(() => (cachedGame.seats ?? initialSeats).map(seat => (
+    seat.status === 'questionnaire'
+      ? { ...seat, step: Math.min(Number(seat.step) || 0, 1) }
+      : seat
+  )).map(seat => (
+    !cachedGame.gameStarted && cachedGame.firstSeatIndex == null
+      ? { ...seat, name: '', playerId: null, pfpUrl: '', deck: '', deckId: null, artUrl: '', artUrlPartner: '', colors: '', deckOwner: '', step: 0, order: '' }
+      : seat
+  )));
   const timerRef = useRef(null);
   // Guards against submitGame firing twice for the same finished game (a fast double-tap, or
   // the Submit button still being on-screen for a moment before its render-condition catches
@@ -1354,11 +1332,12 @@ export default function App() {
   // doesn't lose it. Cheap enough at this data size to just write on every change (same
   // pattern already used for pendingGames/pendingEdits elsewhere in this file).
   useEffect(() => {
-    safeSetItem(LIVE_GAME_KEY, JSON.stringify({ gameStarted, turn, firstSeatIndex, mulliganType, seats }));
-  }, [gameStarted, turn, firstSeatIndex, mulliganType, seats]);
+    safeSetItem(LIVE_GAME_KEY, JSON.stringify({ gameStarted, turn, firstSeatIndex, seats }));
+  }, [gameStarted, turn, firstSeatIndex, seats]);
 
   useEffect(() => {
-    const CACHE_VERSION = 'v2_artUrlPartner';
+    const CACHE_VERSION = 'v3_deck_nickname_and_identity_ids';
+    safeRemoveItem('mtg_last_players');
     // Clear stale cache if version doesn't match
     if (safeGetItem('mtg_cache_version') !== CACHE_VERSION) {
       safeRemoveItem('mtg_player_cache');
@@ -1462,7 +1441,6 @@ export default function App() {
 
   const handleResetAll = () => {
     setFirstSeatIndex(null);
-    setMulliganType('');
     setSeats(initialSeats);
   };
 
@@ -1481,7 +1459,10 @@ export default function App() {
   const [showPlayerEditor, setShowPlayerEditor] = useState(false);
   const [showGameLog, setShowGameLog] = useState(false);
   const [expandedPlayer, setExpandedPlayer] = useState(null);
-  const [editingDeck, setEditingDeck] = useState(null); // { isNew, originalDeck, deck, artUrl, artUrlPartner, hasPartner, colors[] }
+  const [openDeckMenuId, setOpenDeckMenuId] = useState(null);
+  const [deckNicknameDraft, setDeckNicknameDraft] = useState('');
+  const [folderDraft, setFolderDraft] = useState('');
+  const [editingDeck, setEditingDeck] = useState(null);
   const [editorBusy, setEditorBusy] = useState(false);
 
   const selectTableLayout = (mode) => {
@@ -1490,7 +1471,7 @@ export default function App() {
   };
 
   const refetchPlayers = () => {
-    fetch(`${API_BASE}/players`)
+    return fetch(`${API_BASE}/players`, { cache: 'no-store' })
       .then(r => r.json())
       .then(d => {
         if (!Array.isArray(d)) return; // backend returned an error object, don't corrupt state
@@ -1512,12 +1493,12 @@ export default function App() {
         next = prev.filter(p => p.player_name !== body.player_name);
       } else if (path === '/players/add_deck') {
         next = prev.map(p => p.player_name === body.player_name
-          ? { ...p, decks: [...(p.decks || []), { deck: body.deck, artUrl: body.art_url, artUrlPartner: body.art_url_partner, colors: body.colors, exclude: !!body.exclude, archived: false, archidekt: body.archidekt || '' }] }
+          ? { ...p, decks: [...(p.decks || []), { deck: body.deck, artUrl: body.art_url, artUrlPartner: body.art_url_partner, colors: body.colors, exclude: !!body.exclude, archived: false, archidektId: body.archidekt ? (String(body.archidekt).match(/\/decks\/(\d+)(?:[/?#]|$)/i)?.[1] || null) : null }] }
           : p);
       } else if (path === '/players/update_deck') {
         next = prev.map(p => p.player_name === body.player_name
           ? { ...p, decks: (p.decks || []).map(d => d.deck === body.original_deck
-              ? { ...d, deck: body.deck, artUrl: body.art_url, artUrlPartner: body.art_url_partner, colors: body.colors, exclude: !!body.exclude, archived: !!d.archived, archidekt: body.archidekt || '' }
+              ? { ...d, deck: body.deck, artUrl: body.art_url, artUrlPartner: body.art_url_partner, colors: body.colors, exclude: !!body.exclude, archived: !!d.archived, archidektId: body.archidekt ? (String(body.archidekt).match(/\/decks\/(\d+)(?:[/?#]|$)/i)?.[1] || null) : null }
               : d) }
           : p);
       } else if (path === '/players/archive_deck' || path === '/players/delete_deck') {
@@ -1526,6 +1507,26 @@ export default function App() {
           : p);
       } else if (path === '/players/update_pfp') {
         next = prev.map(p => p.player_name === body.player_name ? { ...p, pfp: body.art_url } : p);
+      } else if (path === '/players/select_commander') {
+        next = prev.map(p => p.player_name === body.player_name
+          ? { ...p, decks: (p.decks || []).map(d => {
+            if (d.id !== body.deck_id) return d;
+            const selected = (d.commanders || []).find(c => c.id === body.commander_id);
+            const partner = (d.commanders || []).find(c => c.id !== body.commander_id);
+            return selected ? {
+              ...d, selectedCommanderId: selected.id,
+              artUrl: selected.artUrl || '', artUrlPartner: partner?.artUrl || '',
+            } : d;
+          }) }
+          : p);
+      } else if (path === '/players/set_deck_exclude') {
+        next = prev.map(p => p.player_name === body.player_name
+          ? { ...p, decks: (p.decks || []).map(d => d.id === body.deck_id ? { ...d, exclude: body.exclude } : d) }
+          : p);
+      } else if (path === '/players/set_deck_nickname') {
+        next = prev.map(p => p.player_name === body.player_name
+          ? { ...p, decks: (p.decks || []).map(d => d.id === body.deck_id ? { ...d, nickname: body.nickname } : d) }
+          : p);
       }
       safeSetItem('mtg_player_cache', JSON.stringify(next));
       return next;
@@ -1610,6 +1611,141 @@ export default function App() {
         const next = [...prev, { id: `${Date.now()}_${Math.random().toString(36).slice(2)}`, path, body }];
         safeSetItem('pending_mtg_edits', JSON.stringify(next));
         return next;
+      });
+    } finally {
+      setEditorBusy(false);
+    }
+  };
+
+  const requestFolderSync = async (playerName, folderValue, confirm, syncToken = null, retriedWithPasscode = false) => {
+    const response = await fetch(`${API_BASE}/players/sync_folder`, {
+      method: 'POST',
+      headers: writeHeaders(),
+      body: JSON.stringify({ player_name: playerName, folder_id: folderValue, confirm, sync_token: syncToken }),
+    });
+    const responseBody = await readJSON(response);
+    if (response.status === 401) {
+      setWriteBlock('passcode');
+      if (retriedWithPasscode) throw new Error("That passcode wasn't accepted. Check it and try again.");
+      const accepted = await promptForPasscode(loadPasscode()
+        ? "That passcode wasn't accepted. Enter the passcode for this server."
+        : 'Enter the table passcode to sync this folder.');
+      if (!accepted) throw new Error('A table passcode is required to sync this folder.');
+      setWriteBlock(null);
+      return requestFolderSync(playerName, folderValue, confirm, syncToken, true);
+    }
+    if (response.status === 503) setWriteBlock('server');
+    if (!response.ok) throw new Error(responseBody?.error || 'Folder sync failed.');
+    return responseBody;
+  };
+
+  const syncPlayerFolder = async (playerName, requestedFolder = folderDraft) => {
+    const folderValue = requestedFolder.trim();
+    if (!folderValue) {
+      dialogs.alert({ title: 'Folder Required', message: 'Enter an Archidekt folder ID or folder URL first.' });
+      return;
+    }
+    setEditorBusy(true);
+    try {
+      const preview = await requestFolderSync(playerName, folderValue, false);
+      const countLine = (label, values) => label + ': ' + values.length
+        + (values.length ? ' (' + values.slice(0, 5).join(', ') + (values.length > 5 ? ', …' : '') + ')' : '');
+      const details = [
+        countLine('New decks', preview.added || []),
+        countLine('Updated decks', preview.updated || []),
+        countLine('Restored decks', preview.restored || []),
+        countLine('Will archive', preview.archived || []),
+        preview.failed ? 'Could not refresh ' + preview.failed + ' listed deck(s). Existing matching decks will still be active, but their details will not update; new unreadable decks will not be added.' : '',
+        ...(preview.failed_decks || []).slice(0, 3).map(deck => `Deck ${deck.id}: ${deck.error}`),
+      ].filter(Boolean).join('\n');
+      const confirmed = await dialogs.confirm({
+        title: 'Sync Archidekt Folder?',
+        message: 'Found ' + preview.listed + ' deck(s) in folder ' + preview.folder_id + '.\n\n'
+          + (details || 'No deck changes.') + '\n\nArchived deck history will be retained.',
+        confirmLabel: 'Sync Folder',
+      });
+      if (!confirmed) return;
+
+      const result = await requestFolderSync(playerName, folderValue, true, preview.sync_token);
+      setFolderDraft(result.folder_id || folderValue);
+      await refetchPlayers();
+      setWriteBlock(null);
+      dialogs.alert({
+        title: 'Folder Synced',
+        message: result.message + (result.failed ? '\n\n' + result.failed + ' listed deck(s) could not be refreshed. Existing matching decks were kept active, but their details were not updated; unreadable new decks were not added.' : '')
+          + (result.failed_decks?.length ? '\n' + result.failed_decks.slice(0, 3).map(deck => `Deck ${deck.id}: ${deck.error}`).join('\n') : ''),
+      });
+    } catch (error) {
+      dialogs.alert({ title: 'Folder Sync Failed', message: error.message || 'Could not sync the Archidekt folder.' });
+    } finally {
+      setEditorBusy(false);
+    }
+  };
+
+  const syncAllPlayerFolders = async () => {
+    const targets = playerDataMap.flatMap(player =>
+      (player.archidektFolders || []).map(folderId => ({ playerName: player.player_name, folderId }))
+    );
+    if (!targets.length) {
+      dialogs.alert({ title: 'No Folders Configured', message: 'Add a public Archidekt folder to one or more players first.' });
+      return;
+    }
+
+    setEditorBusy(true);
+    const previews = [];
+    const previewFailures = [];
+    try {
+      for (const target of targets) {
+        try {
+          const preview = await requestFolderSync(target.playerName, target.folderId, false);
+          previews.push({ ...target, preview });
+        } catch (error) {
+          previewFailures.push({ playerName: target.playerName, message: error.message || 'Preview failed' });
+        }
+      }
+
+      if (!previews.length) {
+        dialogs.alert({
+          title: 'Folder Preview Failed',
+          message: previewFailures.map(item => `${item.playerName}: ${item.message}`).join('\n') || 'No folders could be previewed.',
+        });
+        return;
+      }
+
+      const previewLines = previews.map(({ playerName, preview }) =>
+        `${playerName}: +${(preview.added || []).length} new, ${(preview.updated || []).length} updated, `
+        + `${(preview.restored || []).length} restored, ${(preview.archived || []).length} to archive`
+        + (preview.failed ? `, ${preview.failed} deck(s) unavailable` : '')
+        + (preview.failed_decks?.length ? ` (${preview.failed_decks[0].id}: ${preview.failed_decks[0].error})` : '')
+      );
+      if (previewFailures.length) {
+        previewLines.push('', `Preview failed for ${previewFailures.length} player(s):`,
+          ...previewFailures.map(item => `${item.playerName}: ${item.message}`));
+      }
+      const confirmed = await dialogs.confirm({
+        title: 'Sync All Player Folders?',
+        message: `Previewed ${previews.length} of ${targets.length} configured folder(s). Each player sync commits independently.\n\n`
+          + previewLines.join('\n'),
+        confirmLabel: 'Sync All',
+      });
+      if (!confirmed) return;
+
+      const synced = [];
+      const applyFailures = [...previewFailures];
+      for (const target of previews) {
+        try {
+          await requestFolderSync(target.playerName, target.folderId, true, target.preview.sync_token);
+          synced.push(target.playerName);
+        } catch (error) {
+          applyFailures.push({ playerName: target.playerName, message: error.message || 'Sync failed' });
+        }
+      }
+      await refetchPlayers();
+      if (synced.length) setWriteBlock(null);
+      dialogs.alert({
+        title: applyFailures.length ? 'Sync Finished with Errors' : 'All Folders Synced',
+        message: `Synced ${synced.length} of ${previews.length} previewed folder(s).`
+          + (applyFailures.length ? `\n\n${applyFailures.map(item => `${item.playerName}: ${item.message}`).join('\n')}` : ''),
       });
     } finally {
       setEditorBusy(false);
@@ -1732,7 +1868,7 @@ export default function App() {
 
   // Win: every still-active seat moves to the end-of-game questions (the winner marked
   // 'win'). Lose: that seat moves to the questions, or - if already answering - records
-  // the current answer (lands -> rocks -> dorks) and advances. Always new objects.
+  // the current answer (lands -> other mana sources) and advances. Always new objects.
   const handleLose = (id, val = null, isWin = false) => {
     setSeats(prev => prev.map((p, idx) => {
       if (isWin) {
@@ -1742,7 +1878,7 @@ export default function App() {
       if (idx !== id) return p;
       if (p.status === 'active') return { ...p, status: 'questionnaire', stats: { ...p.stats, turnDied: turn } };
       const step = p.step + 1;
-      return { ...p, step, status: step > 2 ? 'done' : p.status, stats: { ...p.stats, [['lands', 'rocks', 'dorks'][p.step]]: val } };
+      return { ...p, step, status: step > 1 ? 'done' : p.status, stats: { ...p.stats, [['lands', 'otherManaSources'][p.step]]: val } };
     }));
   };
 
@@ -1828,11 +1964,12 @@ export default function App() {
     const gameData = {
       timestamp: new Date().toISOString(),
       turn,
-      mulligan_type: mulliganType,
       synced: false,
       players: seats.map(s => ({ 
         player: s.name, 
+        player_id: s.playerId,
         deck: s.deck, 
+        deck_id: s.deckId,
         turn_died: s.stats.turnDied, 
         stats: s.stats, 
         colors: s.colors, 
@@ -1854,9 +1991,8 @@ export default function App() {
     // Move on immediately - no waiting
     setGameStarted(false); 
     setTurn(1); 
-    setSeats(initialSeats); 
+    setSeats(initialSeats);
     setFirstSeatIndex(null); 
-    setMulliganType('');
 
     // Try to sync in the background. Uses the ref, not the local `syncPending` closure directly -
     // that closure is bound to this render's pendingGames, captured BEFORE the setPendingGames call
@@ -1864,7 +2000,7 @@ export default function App() {
     setTimeout(() => syncPendingRef.current(), 500);
   };
   
-  const allFilled = seats.every(s => s.name !== '' && s.deck !== '') && mulliganType !== '';
+  const allFilled = seats.every(s => s.name !== '' && s.deck !== '');
   const allFinished = seats.every(s => s.status === 'done');
   const unsyncedGames = pendingGames.filter(g => !g.synced);
   const syncedGames = pendingGames.filter(g => g.synced);
@@ -1920,7 +2056,6 @@ export default function App() {
                 playerDataMap={playerDataMap} onUpdate={updateSeat}
                 onSetFirst={handleSetFirst} firstSeatIndex={firstSeatIndex}
                 onResetAll={handleResetAll}
-                mulliganType={mulliganType} onSetMulligan={setMulliganType}
               /> :
               <Quadrant id={i} seatIndex={i} player={s} isFlipped={cfg.flipped} tableLayout={tableLayout} onLose={handleLose} onBackStep={handleBackStep} onLifeChange={handleLifeChange} onCmdDamage={handleCmdDamage} onOpenCmdModal={setCmdModalSeatId} opponents={seats.map((seat, idx) => ({ id: idx, name: seat.name, artUrl: seat.artUrl, artUrlPartner: seat.artUrlPartner }))} />;
             return (
@@ -2092,7 +2227,7 @@ export default function App() {
                   style={BTN_SECONDARY}
                 >Cancel</button>
                 <button
-                  onClick={() => { setShowResetConfirm(false); setShowSettings(false); setGameStarted(false); setTurn(1); setSeats(initialSeats); setFirstSeatIndex(null); setMulliganType(''); }}
+                  onClick={() => { setShowResetConfirm(false); setShowSettings(false); setGameStarted(false); setTurn(1); setSeats(initialSeats); setFirstSeatIndex(null); }}
                   className="font-black uppercase text-xs px-6 py-3 rounded-full"
                   style={BTN_DANGER}
                 >Reset</button>
@@ -2272,8 +2407,6 @@ export default function App() {
           {/* Player / Deck editor - drill-down: list view -> player detail view */}
           {showPlayerEditor && (() => {
             const detailPlayer = playerDataMap.find(p => p.player_name === expandedPlayer);
-            const deckFormValid = !!editingDeck && !!editingDeck.deck.trim() && isLinkOrBlank(editingDeck.artUrl)
-              && (!editingDeck.hasPartner || isLinkOrBlank(editingDeck.artUrlPartner));
             return (
               <div
                 className="pointer-events-auto flex flex-col items-stretch overflow-hidden"
@@ -2283,15 +2416,31 @@ export default function App() {
                 {/* Header - swaps between "Players" list header and player-name detail header */}
                 <div className="flex items-center justify-between px-8 pt-7 pb-5 flex-shrink-0" style={{ borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
                   <button
-                    onClick={() => editingDeck ? setEditingDeck(null) : detailPlayer ? setExpandedPlayer(null) : setShowPlayerEditor(false)}
+                    onClick={() => {
+                      if (editingDeck) {
+                        setEditingDeck(null);
+                      } else if (openDeckMenuId !== null) {
+                        setOpenDeckMenuId(null);
+                      } else if (detailPlayer) {
+                        setExpandedPlayer(null);
+                      } else setShowPlayerEditor(false);
+                    }}
                     className="flex items-center justify-center rounded-full"
                     style={{ width: 34, height: 34, backgroundColor: 'rgba(255,255,255,0.08)' }}
                   >
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.7)" strokeWidth="2.5"><path d="M15 18l-6-6 6-6" /></svg>
                   </button>
-                  <span className="text-white font-black text-base uppercase tracking-[0.15em]">{detailPlayer ? detailPlayer.player_name : 'Players'}</span>
+                  <span className="text-white font-black text-base uppercase tracking-[0.15em]">
+                    {editingDeck
+                      ? (editingDeck.isNew ? 'Add Deck' : 'Edit Deck')
+                      : openDeckMenuId !== null && detailPlayer
+                      ? (detailPlayer.decks || []).find(d => d.id === openDeckMenuId)?.nickname?.trim()
+                        || (detailPlayer.decks || []).find(d => d.id === openDeckMenuId)?.deck
+                        || 'Deck Options'
+                      : detailPlayer ? detailPlayer.player_name : 'Players'}
+                  </span>
                   <button
-                    onClick={() => { setShowPlayerEditor(false); setExpandedPlayer(null); setShowSettings(false); }}
+                    onClick={() => { setShowPlayerEditor(false); setExpandedPlayer(null); setOpenDeckMenuId(null); setEditingDeck(null); setShowSettings(false); }}
                     className="flex items-center justify-center rounded-full"
                     style={{ width: 34, height: 34, backgroundColor: 'rgba(255,255,255,0.08)' }}
                   >
@@ -2304,174 +2453,38 @@ export default function App() {
                 <div className="overflow-y-auto flex flex-col items-center" style={{ flex: 1 }}>
                   <div className="px-6 py-6 flex flex-col" style={{ width: '100%', maxWidth: 420 }}>
 
-                    {editingDeck ? (
-                      <>
-                        {/* DECK EDIT FORM */}
-                        <div className="flex items-center gap-3 mb-5">
-                          <button
-                            onClick={() => setEditingDeck(null)}
-                            style={{ background: 'transparent', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, borderRadius: '50%', backgroundColor: 'rgba(255,255,255,0.08)' }}
-                          >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.7)" strokeWidth="2.5"><path d="M15 18l-6-6 6-6" /></svg>
-                          </button>
-                          <span className="text-white font-black text-sm uppercase tracking-wide">{editingDeck.isNew ? 'New Deck' : 'Edit Deck'}</span>
-                        </div>
-
-                        <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-1">Deck Name</span>
-                        <input
-                          type="text"
-                          value={editingDeck.deck}
-                          onChange={(e) => setEditingDeck(prev => ({ ...prev, deck: e.target.value }))}
-                          placeholder="e.g. Aragorn, Uniter"
-                          className="w-full text-white font-bold text-sm rounded-xl px-4 py-3 mb-4"
-                          style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }}
-                        />
-
-                        <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-1">Art URL</span>
-                        <input
-                          type="text"
-                          value={editingDeck.artUrl}
-                          onChange={(e) => setEditingDeck(prev => ({ ...prev, artUrl: e.target.value }))}
-                          placeholder="https://..."
-                          className="w-full text-white font-bold text-sm rounded-xl px-4 py-3 mb-1"
-                          style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: `1px solid ${isLinkOrBlank(editingDeck.artUrl) ? 'rgba(255,255,255,0.15)' : '#f87171'}`, outline: 'none' }}
-                        />
-                        {isLinkOrBlank(editingDeck.artUrl)
-                          ? <span className="text-[9px] font-semibold text-white/30 mb-2">Tip: use Scryfall's "Download Art Crop" link</span>
-                          : <span className="text-[10px] font-bold mb-2" style={{ color: '#f87171' }}>Must be a link starting with https://</span>}
-                        {editingDeck.artUrl.trim() && isLinkOrBlank(editingDeck.artUrl) && (
-                          // Live preview so a wrong/broken link is obvious before saving.
-                          <img
-                            key={editingDeck.artUrl.trim()}
-                            src={editingDeck.artUrl.trim()}
-                            alt=""
-                            className="w-full rounded-xl mb-4 object-cover"
-                            style={{ aspectRatio: '16 / 9', backgroundColor: 'rgba(255,255,255,0.05)' }}
-                            onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                          />
-                        )}
-                        {!(editingDeck.artUrl.trim() && isLinkOrBlank(editingDeck.artUrl)) && <div className="mb-2" />}
-
-                        <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-1">Archidekt Link</span>
-                        <input
-                          type="text"
-                          value={editingDeck.archidekt || ''}
-                          onChange={(e) => setEditingDeck(prev => ({ ...prev, archidekt: e.target.value }))}
-                          placeholder="https://archidekt.com/decks/..."
-                          className="w-full text-white font-bold text-sm rounded-xl px-4 py-3 mb-4"
-                          style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }}
-                        />
-
-                        <div className="flex items-center justify-between mb-4">
-                          <div className="flex flex-col">
-                            <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide">Active hidden</span>
-                            <span className="text-[9px] font-semibold text-white/25">Hides the deck from setup without archiving it</span>
-                          </div>
-                          <button
-                            onClick={() => setEditingDeck(prev => ({ ...prev, exclude: !prev.exclude }))}
-                            style={{
-                              flexShrink: 0, width: 46, height: 26, borderRadius: 999, position: 'relative',
-                              backgroundColor: editingDeck.exclude ? '#ef4444' : 'rgba(255,255,255,0.12)',
-                              transition: 'background-color 0.15s',
-                            }}
-                          >
-                            <div style={{
-                              position: 'absolute', top: 3, left: editingDeck.exclude ? 23 : 3,
-                              width: 20, height: 20, borderRadius: '50%', backgroundColor: '#fff',
-                              transition: 'left 0.15s',
-                            }} />
-                          </button>
-                        </div>
-
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide">Partner Commander</span>
-                          <div className="flex gap-2">
-                            <button
-                              onClick={() => setEditingDeck(prev => ({ ...prev, hasPartner: false, artUrlPartner: '' }))}
-                              style={{
-                                padding: '4px 14px', borderRadius: 999, fontSize: 10, fontWeight: 900, textTransform: 'uppercase',
-                                backgroundColor: !editingDeck.hasPartner ? '#fff' : 'rgba(255,255,255,0.08)',
-                                color: !editingDeck.hasPartner ? '#000' : 'rgba(255,255,255,0.5)',
-                              }}
-                            >No</button>
-                            <button
-                              onClick={() => setEditingDeck(prev => ({ ...prev, hasPartner: true }))}
-                              style={{
-                                padding: '4px 14px', borderRadius: 999, fontSize: 10, fontWeight: 900, textTransform: 'uppercase',
-                                backgroundColor: editingDeck.hasPartner ? '#fff' : 'rgba(255,255,255,0.08)',
-                                color: editingDeck.hasPartner ? '#000' : 'rgba(255,255,255,0.5)',
-                              }}
-                            >Yes</button>
-                          </div>
-                        </div>
-                        {editingDeck.hasPartner && (
-                          <input
-                            type="text"
-                            value={editingDeck.artUrlPartner}
-                            onChange={(e) => setEditingDeck(prev => ({ ...prev, artUrlPartner: e.target.value }))}
-                            placeholder="Partner art URL..."
-                            className={`w-full text-white font-bold text-sm rounded-xl px-4 py-3 mt-2 ${isLinkOrBlank(editingDeck.artUrlPartner) ? 'mb-4' : 'mb-1'}`}
-                            style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: `1px solid ${isLinkOrBlank(editingDeck.artUrlPartner) ? 'rgba(255,255,255,0.15)' : '#f87171'}`, outline: 'none' }}
-                          />
-                        )}
-                        {editingDeck.hasPartner && !isLinkOrBlank(editingDeck.artUrlPartner) && (
-                          <span className="text-[10px] font-bold mb-4" style={{ color: '#f87171' }}>Must be a link starting with https://</span>
-                        )}
-                        {!editingDeck.hasPartner && <div className="mb-4" />}
-
-                        <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-3 self-center">Colors</span>
-                        <div className="mb-6 self-center">
-                          <ColorPicker
-                            selected={editingDeck.colors}
-                            onToggle={(c) => setEditingDeck(prev => ({
-                              ...prev,
-                              colors: prev.colors.includes(c) ? prev.colors.filter(x => x !== c) : [...prev.colors, c],
-                            }))}
-                          />
-                        </div>
-
-                        <button
-                          disabled={editorBusy || !deckFormValid}
-                          onClick={() => {
-                            const payload = {
-                              player_name: detailPlayer.player_name,
-                              deck: editingDeck.deck.trim(),
-                              art_url: editingDeck.artUrl.trim(),
-                              art_url_partner: editingDeck.hasPartner ? (editingDeck.artUrlPartner.trim() || 'partner') : '',
-                              colors: editingDeck.colors.join(''),
-                              exclude: !!editingDeck.exclude,
-                              archidekt: (editingDeck.archidekt || '').trim(),
-                            };
-                            if (editingDeck.isNew) {
-                              editorCall('/players/add_deck', payload);
-                            } else {
-                              editorCall('/players/update_deck', { ...payload, original_deck: editingDeck.originalDeck });
-                            }
-                            setEditingDeck(null);
-                          }}
-                          className="font-black uppercase text-sm px-6 py-3.5 rounded-full self-center"
-                          style={{ ...BTN_PRIMARY, opacity: deckFormValid ? 1 : 0.4 }}
-                        >Save Deck</button>
-                      </>
-                    ) : !detailPlayer ? (
+                    {!detailPlayer ? (
                       <>
                         {/* LIST VIEW */}
-                        <button
-                          disabled={editorBusy}
-                          onClick={async () => {
-                            const name = (await dialogs.prompt({ title: 'Add Player', placeholder: 'Player name', confirmLabel: 'Add', autoCapitalize: 'words' }))?.trim();
-                            if (!name) return;
-                            editorCall('/players/add_player', { player_name: name });
-                          }}
-                          className="font-black uppercase text-[13px] px-6 py-3 rounded-full self-start mb-4"
-                          style={BTN_PRIMARY}
-                        >+ Add Player</button>
+                        <div className="flex flex-wrap items-center gap-3 self-start mb-4">
+                          <button
+                            disabled={editorBusy}
+                            onClick={async () => {
+                              const name = (await dialogs.prompt({ title: 'Add Player', placeholder: 'Player name', confirmLabel: 'Add', autoCapitalize: 'words' }))?.trim();
+                              if (!name) return;
+                              editorCall('/players/add_player', { player_name: name });
+                            }}
+                            className="font-black uppercase text-[12px] px-5 py-3 rounded-full"
+                            style={BTN_PRIMARY}
+                          >+ Add Player</button>
+                          <button
+                            disabled={editorBusy || !playerDataMap.some(p => (p.archidektFolders || []).length)}
+                            onClick={syncAllPlayerFolders}
+                            className="font-black uppercase text-[10px] px-4 py-3 rounded-full"
+                            style={{ background: 'rgba(255,255,255,0.1)', color: '#fff', opacity: editorBusy || !playerDataMap.some(p => (p.archidektFolders || []).length) ? 0.5 : 1 }}
+                          >Sync All Folders</button>
+                        </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
                           {playerDataMap.map((p) => (
                             <button
                               key={p.player_name}
-                              onClick={() => setExpandedPlayer(p.player_name)}
+                              onClick={() => {
+                                setFolderDraft('');
+                                setOpenDeckMenuId(null);
+                                setEditingDeck(null);
+                                setExpandedPlayer(p.player_name);
+                              }}
                               className="flex flex-col items-center gap-2"
                               style={{ background: 'transparent', border: 'none' }}
                             >
@@ -2484,12 +2497,183 @@ export default function App() {
                                 {!p.pfp && <span className="text-white/30 text-xl font-black">{p.player_name?.[0]?.toUpperCase()}</span>}
                               </div>
                               <span className="text-white font-black text-[12px] uppercase text-center leading-tight">{p.player_name}</span>
-                              <span className="text-white/30 text-[10px] font-bold">{(p.decks || []).length} deck{(p.decks || []).length === 1 ? '' : 's'}</span>
+                              <span className="text-white/30 text-[10px] font-bold">
+                                {(p.decks || []).filter(deck => !deck.archived).length} active deck{(p.decks || []).filter(deck => !deck.archived).length === 1 ? '' : 's'}
+                              </span>
                             </button>
                           ))}
                         </div>
                       </>
-                    ) : (
+                    ) : editingDeck ? (
+                      <div className="flex flex-col w-full">
+                        <button onClick={() => setEditingDeck(null)} className="self-start text-white/60 text-[10px] font-black uppercase mb-4">← Back</button>
+                        <label className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-1">Deck Name</label>
+                        <input value={editingDeck.deck} onChange={e => setEditingDeck(prev => ({ ...prev, deck: e.target.value }))}
+                          className="w-full text-white font-bold text-sm rounded-xl px-4 py-3 mb-3" style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }} />
+                        <label className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-1">Commander Art Crop URL</label>
+                        <input value={editingDeck.artUrl} onChange={e => setEditingDeck(prev => ({ ...prev, artUrl: e.target.value }))}
+                          placeholder="https://..." className="w-full text-white font-bold text-sm rounded-xl px-4 py-3 mb-2" style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }} />
+                        {editingDeck.artUrl && isLinkOrBlank(editingDeck.artUrl) && <img src={editingDeck.artUrl} alt="Commander art preview" className="w-full rounded-xl mb-3" style={{ maxHeight: 150, objectFit: 'cover' }} />}
+                        <label className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-1">Archidekt Deck URL (optional)</label>
+                        <input value={editingDeck.archidekt} onChange={e => setEditingDeck(prev => ({ ...prev, archidekt: e.target.value }))}
+                          placeholder="https://archidekt.com/decks/..." className="w-full text-white font-bold text-sm rounded-xl px-4 py-3 mb-4" style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }} />
+                        <div className="flex items-center justify-between mb-4">
+                          <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide">Hide from setup</span>
+                          <button onClick={() => setEditingDeck(prev => ({ ...prev, exclude: !prev.exclude }))} style={{ width: 46, height: 26, borderRadius: 999, backgroundColor: editingDeck.exclude ? '#ef4444' : 'rgba(255,255,255,0.12)' }}>
+                            <span style={{ display: 'block', width: 20, height: 20, borderRadius: '50%', marginLeft: editingDeck.exclude ? 23 : 3, background: '#fff' }} />
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between mb-2"><span className="text-[10px] font-bold text-white/40 uppercase tracking-wide">Partner Commander</span>
+                          <button onClick={() => setEditingDeck(prev => ({ ...prev, hasPartner: !prev.hasPartner }))} className="text-[10px] font-black uppercase text-white px-3 py-2 rounded-full" style={{ background: 'rgba(255,255,255,0.12)' }}>{editingDeck.hasPartner ? 'Yes' : 'No'}</button></div>
+                        {editingDeck.hasPartner && <input value={editingDeck.artUrlPartner} onChange={e => setEditingDeck(prev => ({ ...prev, artUrlPartner: e.target.value }))} placeholder="Partner commander art URL" className="w-full text-white font-bold text-sm rounded-xl px-4 py-3 mb-4" style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }} />}
+                        <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-3 self-center">Colors</span>
+                        <div className="mb-6 self-center"><ColorPicker selected={editingDeck.colors} onToggle={c => setEditingDeck(prev => ({ ...prev, colors: prev.colors.includes(c) ? prev.colors.filter(x => x !== c) : [...prev.colors, c] }))} /></div>
+                        <button disabled={editorBusy || !editingDeck.deck.trim() || !isLinkOrBlank(editingDeck.artUrl) || !isLinkOrBlank(editingDeck.artUrlPartner) || !isLinkOrBlank(editingDeck.archidekt)}
+                          onClick={() => {
+                            const payload = { player_name: detailPlayer.player_name, deck: editingDeck.deck.trim(), art_url: editingDeck.artUrl.trim(),
+                              art_url_partner: editingDeck.hasPartner ? (editingDeck.artUrlPartner.trim() || 'partner') : '', colors: editingDeck.colors.join(''), exclude: editingDeck.exclude, archidekt: editingDeck.archidekt.trim() };
+                            if (editingDeck.isNew) editorCall('/players/add_deck', payload);
+                            else editorCall('/players/update_deck', { ...payload, original_deck: editingDeck.originalDeck });
+                            setEditingDeck(null);
+                          }} className="font-black uppercase text-sm px-6 py-3.5 rounded-full self-center" style={BTN_PRIMARY}>Save Deck</button>
+                      </div>
+                    ) : openDeckMenuId !== null ? (() => {
+                      const deck = (detailPlayer.decks || []).find(d => d.id === openDeckMenuId);
+                      if (!deck) return null;
+                      return (
+                        <div className="flex flex-col w-full">
+                          <div className="flex items-center gap-3 mb-5">
+                            <button
+                              onClick={() => setOpenDeckMenuId(null)}
+                              style={{ background: 'rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, borderRadius: '50%' }}
+                            >
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.7)" strokeWidth="2.5"><path d="M15 18l-6-6 6-6" /></svg>
+                            </button>
+                            <span className="text-white font-black text-sm uppercase tracking-wide">Deck Options</span>
+                          </div>
+
+                          <div className="flex items-center gap-4 mb-5">
+                            <div
+                              className="rounded-xl overflow-hidden flex-shrink-0"
+                              style={{ width: 104, height: 84, backgroundColor: 'rgba(255,255,255,0.08)', backgroundImage: deck.artUrl ? `url(${deck.artUrl})` : 'none', backgroundSize: 'cover', backgroundPosition: 'center' }}
+                            />
+                            <div className="min-w-0 flex flex-col gap-1">
+                              <span className="text-[9px] font-bold text-white/40 uppercase tracking-wide">Archidekt Name</span>
+                              <span className="text-white font-bold text-sm break-words">{deck.deck}</span>
+                              <span className="text-[9px] font-semibold text-white/40">{deck.archived ? 'Archived' : deck.exclude ? 'Hidden from setup' : 'In game setup'}</span>
+                            </div>
+                          </div>
+
+                          {deck.isManual && (
+                            <button
+                              onClick={() => {
+                                setEditingDeck({ isNew: false, originalDeck: deck.deck, deck: deck.deck, artUrl: deck.artUrl || '',
+                                  artUrlPartner: deck.artUrlPartner && deck.artUrlPartner !== 'partner' ? deck.artUrlPartner : '',
+                                  hasPartner: !!deck.artUrlPartner, colors: (deck.colors || '').split('').filter(Boolean),
+                                  exclude: !!deck.exclude, archidekt: deck.archidektId ? `https://archidekt.com/decks/${deck.archidektId}` : '' });
+                              }}
+                              className="font-black uppercase text-[10px] px-5 py-3 rounded-full self-start mb-5"
+                              style={{ background: 'rgba(255,255,255,0.1)', color: '#fff' }}
+                            >Edit Deck Details</button>
+                          )}
+
+                          <label className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-1">Nickname</label>
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={deckNicknameDraft}
+                            onChange={(e) => setDeckNicknameDraft(e.target.value)}
+                            placeholder="Leave blank to use the Archidekt name"
+                            className="w-full text-white font-bold text-sm rounded-xl px-4 py-3 mb-3"
+                            style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }}
+                          />
+                          <button
+                            disabled={editorBusy || deckNicknameDraft.trim() === (deck.nickname || '').trim()}
+                            onClick={() => editorCall('/players/set_deck_nickname', {
+                              player_name: detailPlayer.player_name,
+                              deck_id: deck.id,
+                              nickname: deckNicknameDraft.trim(),
+                            })}
+                            className="font-black uppercase text-[10px] px-5 py-3 rounded-full self-start mb-5"
+                            style={{ ...BTN_PRIMARY, opacity: editorBusy || deckNicknameDraft.trim() === (deck.nickname || '').trim() ? 0.5 : 1 }}
+                          >Save Nickname</button>
+
+                          {!deck.archived && deck.commanders?.length > 1 && (
+                            <div className="mb-5">
+                              <label className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-2 block">Commander Art</label>
+                              <select
+                                value={deck.selectedCommanderId || deck.commanders[0]?.id || ''}
+                                disabled={editorBusy}
+                                onChange={(e) => editorCall('/players/select_commander', {
+                                  player_name: detailPlayer.player_name,
+                                  deck_id: deck.id,
+                                  commander_id: e.target.value,
+                                })}
+                                className="w-full text-white font-bold text-sm rounded-xl px-4 py-3"
+                                style={{ backgroundColor: '#17191f', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }}
+                              >
+                                {deck.commanders.map((commander) => (
+                                  <option key={commander.id} value={commander.id}>{commander.name} art</option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+
+                          {!deck.archived && (
+                            <div className="flex items-center justify-between mb-5">
+                              <div className="flex flex-col">
+                                <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide">Hide from setup</span>
+                                <span className="text-[9px] font-semibold text-white/25">Does not archive the deck or its game history</span>
+                              </div>
+                              <button
+                                disabled={editorBusy}
+                                onClick={() => editorCall('/players/set_deck_exclude', {
+                                  player_name: detailPlayer.player_name,
+                                  deck_id: deck.id,
+                                  exclude: !deck.exclude,
+                                })}
+                                style={{
+                                  flexShrink: 0, width: 46, height: 26, borderRadius: 999, position: 'relative',
+                                  backgroundColor: deck.exclude ? '#ef4444' : 'rgba(255,255,255,0.12)',
+                                  transition: 'background-color 0.15s',
+                                }}
+                              >
+                                <div style={{
+                                  position: 'absolute', top: 3, left: deck.exclude ? 23 : 3,
+                                  width: 20, height: 20, borderRadius: '50%', backgroundColor: '#fff', transition: 'left 0.15s',
+                                }} />
+                              </button>
+                            </div>
+                          )}
+
+                          {deck.isManual && (
+                            <button
+                              disabled={editorBusy}
+                              onClick={async () => {
+                                const nextArchived = !deck.archived;
+                                if (nextArchived && !(await dialogs.confirm({ title: 'Archive Deck?', message: `"${deck.deck}" will be removed from setup, but its history will remain.`, confirmLabel: 'Archive', destructive: true }))) return;
+                                editorCall('/players/archive_deck', { player_name: detailPlayer.player_name, deck: deck.deck, archived: nextArchived });
+                              }}
+                              className="font-black uppercase text-[10px] px-5 py-3 rounded-full self-start my-4"
+                              style={{ color: deck.archived ? '#bae6fd' : '#fcd34d', backgroundColor: deck.archived ? 'rgba(14,165,233,0.18)' : 'rgba(217,119,6,0.18)' }}
+                            >{deck.archived ? 'Restore Deck' : 'Archive Deck'}</button>
+                          )}
+
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide">Color Identity</span>
+                            <span className="text-white font-black text-sm">{deck.colors || 'Colorless'}</span>
+                          </div>
+
+                          {deck.archidektId && (
+                            <button
+                              onClick={() => window.open(`https://archidekt.com/decks/${deck.archidektId}`, '_blank', 'noopener,noreferrer')}
+                              className="font-black uppercase text-[11px] px-6 py-3 rounded-full self-center mt-6"
+                              style={BTN_PRIMARY}
+                            >Visit Archidekt</button>
+                          )}
+                        </div>
+                      );
+                    })() : (
                       <>
                         {/* DETAIL VIEW */}
                         <button
@@ -2520,6 +2704,46 @@ export default function App() {
                           <span className="text-[11px] font-bold text-white/40 uppercase tracking-wide">Edit Photo</span>
                         </button>
 
+                        <div className="w-full mb-6">
+                          <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-2 block">Archidekt Folders</span>
+                          {(detailPlayer.archidektFolders || []).map(folderId => (
+                            <div key={folderId} className="flex items-center justify-between gap-2 mb-2 rounded-xl px-3 py-2" style={{ background: 'rgba(255,255,255,0.06)' }}>
+                              <span className="text-white/70 text-[11px] font-bold truncate">Folder {folderId}</span>
+                              <button disabled={editorBusy} onClick={() => syncPlayerFolder(detailPlayer.player_name, folderId)} className="text-[9px] font-black uppercase text-white/80 px-2 py-1">Sync</button>
+                              <button disabled={editorBusy} onClick={async () => {
+                                const ok = await dialogs.confirm({ title: 'Remove Folder?', message: `Remove folder ${folderId}? Decks found only in this folder will be archived.`, confirmLabel: 'Remove', destructive: true });
+                                if (ok) editorCall('/players/remove_folder', { player_name: detailPlayer.player_name, folder_id: folderId });
+                              }} className="text-[9px] font-black uppercase text-red-300 px-2 py-1">Remove</button>
+                            </div>
+                          ))}
+                          <label className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-1 block">Add a folder</label>
+                          <input
+                            type="text"
+                            value={folderDraft}
+                            onChange={(e) => setFolderDraft(e.target.value)}
+                            placeholder="Folder ID or https://archidekt.com/folders/…"
+                            disabled={editorBusy}
+                            className="w-full text-white font-bold text-sm rounded-xl px-4 py-3"
+                            style={{ backgroundColor: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }}
+                          />
+                          <div className="flex items-center justify-between gap-3 mt-3">
+                            <span className="text-[9px] font-semibold text-white/30">The folder and its decks must be public.</span>
+                            <button
+                              disabled={editorBusy || !folderDraft.trim()}
+                              onClick={() => syncPlayerFolder(detailPlayer.player_name)}
+                              className="font-black uppercase text-[10px] px-4 py-2 rounded-full whitespace-nowrap"
+                              style={{ ...BTN_PRIMARY, opacity: editorBusy || !folderDraft.trim() ? 0.5 : 1 }}
+                            >{editorBusy ? 'Syncing…' : 'Preview & Sync'}</button>
+                          </div>
+                        </div>
+
+                        <button
+                          disabled={editorBusy}
+                          onClick={() => { setOpenDeckMenuId(null); setEditingDeck({ isNew: true, deck: '', artUrl: '', artUrlPartner: '', hasPartner: false, colors: [], exclude: false, archidekt: '' }); }}
+                          className="font-black uppercase text-[10px] px-5 py-3 rounded-full self-start mb-5"
+                          style={{ background: 'rgba(255,255,255,0.1)', color: '#fff' }}
+                        >+ Add Individual Deck</button>
+
                         <div className="flex items-center gap-3 mb-3">
                           <span className="text-white/35 font-black text-[11px] uppercase tracking-[0.25em] whitespace-nowrap">
                             Decks ({(detailPlayer.decks || []).length})
@@ -2530,14 +2754,25 @@ export default function App() {
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 10 }}>
                           {(detailPlayer.decks || []).map(d => (
                             <div
-                              key={d.deck}
-                              onClick={() => { if (d.archidekt) window.open(d.archidekt, '_blank', 'noopener,noreferrer'); }}
+                              key={d.id ?? d.deck}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => {
+                                setDeckNicknameDraft(d.nickname || '');
+                                setOpenDeckMenuId(d.id);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setDeckNicknameDraft(d.nickname || '');
+                                  setOpenDeckMenuId(d.id);
+                                }
+                              }}
                               style={{
                                 position: 'relative', borderRadius: 16, overflow: 'hidden', aspectRatio: '1 / 0.85',
                                 border: '1px solid rgba(255,255,255,0.12)',
-                                cursor: d.archidekt ? 'pointer' : 'default',
+                                cursor: 'pointer',
                               }}>
-                              {/* Art layer - only this gets dimmed/grayscaled, so buttons below stay full brightness */}
                               <div style={{
                                 position: 'absolute', inset: 0,
                                 backgroundImage: d.artUrl ? `url(${d.artUrl})` : 'none', backgroundSize: 'cover', backgroundPosition: 'center',
@@ -2545,52 +2780,17 @@ export default function App() {
                                 filter: d.exclude || d.archived ? 'grayscale(1) brightness(0.45)' : 'none',
                               }} />
                               <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to top, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.1) 55%, transparent 100%)' }} />
-                              <span style={{ position: 'absolute', top: 8, left: 10, right: 10, color: '#fff', fontSize: 12, fontWeight: 900, textShadow: '0 1px 4px rgba(0,0,0,0.9)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.deck}</span>
+                              <span style={{ position: 'absolute', top: 8, left: 10, right: 10, color: '#fff', fontSize: 12, fontWeight: 900, textShadow: '0 1px 4px rgba(0,0,0,0.9)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.nickname?.trim() || d.deck}</span>
                               <span style={{ position: 'absolute', top: 28, left: 10, color: d.archived ? '#fbbf24' : d.exclude ? '#fca5a5' : '#86efac', backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 999, padding: '3px 7px', fontSize: 8, fontWeight: 900, letterSpacing: '0.04em', textTransform: 'uppercase' }}>
                                 {d.archived ? 'Archived' : d.exclude ? 'Active hidden' : 'Active'}
                               </span>
-                              <div style={{ position: 'absolute', bottom: 8, left: 8, right: 8, display: 'flex', gap: 6 }}>
-                                <button
-                                  disabled={editorBusy}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setEditingDeck({
-                                      isNew: false, originalDeck: d.deck, deck: d.deck,
-                                      artUrl: d.artUrl || '',
-                                      hasPartner: !!(d.artUrlPartner && d.artUrlPartner !== ''),
-                                      artUrlPartner: (d.artUrlPartner && d.artUrlPartner !== 'partner') ? d.artUrlPartner : '',
-                                      colors: (d.colors || '').split('').filter(Boolean),
-                                      exclude: !!d.exclude,
-                                      archived: !!d.archived,
-                                      archidekt: d.archidekt || '',
-                                    });
-                                  }}
-                                  style={{ flex: 1, fontSize: 10, fontWeight: 900, textTransform: 'uppercase', color: '#fff', padding: '5px 0', borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.22)', backdropFilter: 'blur(4px)' }}
-                                >Edit</button>
-                                <button
-                                  disabled={editorBusy}
-                                  onClick={async (e) => {
-                                    e.stopPropagation();
-                                    const nextArchived = !d.archived;
-                                    if (nextArchived && !(await dialogs.confirm({ title: 'Archive Deck?', message: `"${d.deck}" will be removed from game setup, but its deck record and all game history will be kept. You can restore it later.`, confirmLabel: 'Archive', destructive: true }))) return;
-                                    editorCall('/players/archive_deck', { player_name: detailPlayer.player_name, deck: d.deck, archived: nextArchived });
-                                  }}
-                                  style={{ flex: 1, fontSize: 10, fontWeight: 900, textTransform: 'uppercase', color: d.archived ? '#bae6fd' : '#fcd34d', padding: '5px 0', borderRadius: 999, backgroundColor: d.archived ? 'rgba(14,165,233,0.28)' : 'rgba(217,119,6,0.3)', backdropFilter: 'blur(4px)' }}
-                                >{d.archived ? 'Restore' : 'Archive'}</button>
-                              </div>
+                              <span style={{ position: 'absolute', bottom: 9, left: 10, color: 'rgba(255,255,255,0.65)', fontSize: 8, fontWeight: 800, textTransform: 'uppercase' }}>Manage Deck</span>
                             </div>
                           ))}
                         </div>
 
                         <button
-                          disabled={editorBusy}
-                          onClick={() => setEditingDeck({ isNew: true, deck: '', artUrl: '', hasPartner: false, artUrlPartner: '', colors: [], exclude: false, archidekt: '' })}
-                          className="text-[13px] font-black uppercase text-white px-6 py-3 rounded-full bg-white/10 border border-white/15 self-center mt-5"
-                        >+ Add Deck</button>
-
-                        <button
-                          disabled={editorBusy}
-                          disabled={editorBusy || (detailPlayer.decks || []).length > 0}
+                            disabled={editorBusy || (detailPlayer.decks || []).length > 0}
                           onClick={async () => {
                             if (!(await dialogs.confirm({ title: 'Delete Player?', message: `${detailPlayer.player_name} will be removed. Players with deck records cannot be deleted because deck history is retained.`, confirmLabel: 'Delete', destructive: true }))) return;
                             editorCall('/players/delete_player', { player_name: detailPlayer.player_name });
@@ -2680,7 +2880,7 @@ export default function App() {
                           </div>
                           <div className="flex items-center justify-between mt-2">
                             <span className="text-white/30 text-[10px] font-bold uppercase tracking-wide">
-                              Turn {g.turn}{g.mulligan_type ? ` · ${g.mulligan_type}` : ''}
+                              Turn {g.turn}
                             </span>
                             <button
                               onClick={() => deleteLocalGame(g)}

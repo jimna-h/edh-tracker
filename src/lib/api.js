@@ -1,6 +1,6 @@
 // Backend URL, write-passcode headers, and how responses are classified.
 
-export const API_BASE = 'https://edh-backend.onrender.com';
+export const API_BASE = import.meta.env.VITE_API_BASE || 'https://edh-backend.onrender.com';
 export const SUBMIT_URL = `${API_BASE}/submit`;
 
 // Shared write passcode: every POST to the backend must carry it (see main.py's

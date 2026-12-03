@@ -62,7 +62,7 @@ menu. See "The stats pages" below.
   `favicon-48.png`, all generated from the Sylvan Library art. (`favicon.svg` was
   Vite's default logo and is gone.)
 - `public/sw.js` (served from domain root) — service worker. Currently at
-  `CACHE_NAME = 'mtg-tracker-v10'`.
+  `CACHE_NAME = 'mtg-tracker-v11'`.
 - `public/stats/index.html`, `public/stats/player.html`, `public/stats/deck.html` —
   the stats pages, living inside this same repo/deployment (moved here
   specifically so the Tracker's service worker can cache them and so linking to
@@ -283,34 +283,58 @@ not by re-deriving the transform math a fourth time.
 
 ### Schema (Postgres — see `schema.sql` for the literal DDL)
 
-- `players(id, name, pfp_url, sort_order)` — `sort_order` exists purely to
-  reproduce the old "tab order" behavior on `GET /players`.
+- `players(id, name, pfp_url)` — player display order follows the stable `id`.
+  `player_archidekt_folders` stores any number of configured public folders per
+  player, and `archidekt_folder_decks` records each folder's membership.
 - `decks(id, owner_id -> players.id, deck_name, art_url, art_url_partner,
-  color_id, exclude, archived, archidekt, row_order)`. `archidekt`/`art_url_partner`
-  keep the same semantics as the old Sheets columns (`art_url_partner` is a
-  real URL or the literal `'partner'` sentinel). The old checkbox-write gotcha
-  and blank-row-hunting logic (`_find_next_blank_row`) no longer exist — real
-  columns and real primary keys replace both workarounds.
-- `games(id, mulligan_type, winner_seat_position, winner_player, winner_deck,
-  turn_count, played_at)` — `id` keeps the old human-readable
-  `G-YYYYMMDD-xxxxxxxx` format. Being a real primary key means a duplicate
-  submission now fails cleanly with a `UniqueViolation` instead of silently
-  double-logging — this is the exact structural fix the Sheets era couldn't
-  have.
-- `game_performance(id, game_id -> games.id, deck_id -> decks.id [nullable],
-  player, deck, deck_owner, start_lands, lands, rocks, dorks, turn_died,
-  seat_position, colors, art_url)`.
+  nickname, color_id, exclude, archived, is_manual, archidekt_deck_id,
+  archidekt_created_at, commander_options, selected_commander_id, row_order).
+  `archidekt_deck_id` is the Archidekt identity and is enough to construct
+  the clickable `https://archidekt.com/decks/{id}` link. A non-empty `nickname` is the player-facing deck label;
+  the Archidekt name remains in `deck_name`. `commander_options` stores the commander printing IDs,
+  names, and art-crop URLs returned by Archidekt sync. `selected_commander_id`
+  remembers which commander supplies the main deck image; for partners, the
+  other commander supplies the split image. Colors are the union of the
+  commanders' color identities. Deck setup order is by Archidekt creation time,
+  oldest first. `art_url_partner` is either the other commander's image URL or
+  blank. The old checkbox-write gotcha and blank-row-hunting logic
+  (`_find_next_blank_row`) no longer exist — real columns and real primary
+  keys replace both workarounds.
+- `games(id, winner_performance_id -> game_performance.id,
+  turn_count, played_at)` — mulligan data is no longer collected or stored.
+  `id` keeps the old human-readable
+  `G-YYYYMMDD-xxxxxxxx` format. The winner is a reference to that game's
+  performance row, so winner name, deck, and seat are stored once in the
+  point-in-time participant snapshot. The stats API still returns the same
+  `Winner_*` fields by joining that row, plus the winning performance ID so
+  stats mark the exact row even when multiple guests share the label "Guest".
+  `game_performance.turn_died` is not
+  reliable enough to determine historical winners; the reference preserves the
+  explicit winner source without duplicating its name/deck/seat. Being a real
+  primary key means a duplicate submission now fails cleanly with a
+  `UniqueViolation` instead of silently double-logging.
+- `game_performance(id, game_id -> games.id, player_id -> players.id [nullable],
+  deck_id -> decks.id [nullable], seat_position, turn_died, start_lands, lands,
+  other_mana_sources, lands_infinite, other_mana_sources_infinite, player, deck,
+  deck_owner, colors, art_url)`.
   - `deck`/`colors`/`art_url` are deliberately kept as point-in-time
     **snapshots**, not a live join to `decks` — a deck's art/name can change
-    later, and old logged games should keep showing what was true when they
-    were played. `colors`/`art_url` existing here at all was questioned once
+    later, and the submitted record retains the values sent at game time.
+    Stats canonicalizes tracked deck names/nicknames and colors from the current
+    deck registry by `deck_id`; untracked "Other" entries keep their snapshots.
+    `colors`/`art_url` existing here at all was questioned once
     (looks like denormalization) but this is the intended pattern, same as an
     order-line-item snapshotting price at purchase time.
-  - `deck_id` is a **separate, additional** stable reference (nullable — stays
+  - `deck_id` and `player_id` are stable identity references alongside the
+    point-in-time strings. `deck_id` is nullable — stays
     `NULL` for ad hoc "Other"/proxy decks typed in at game time, which never
-    had a `decks` row to begin with). It's resolved at `/submit` time by
-    matching `(deck_owner, deck)` against `decks(owner_id, deck_name)`
-    case/whitespace-insensitively. Deck rows are retained permanently:
+    had a `decks` row to begin with). Current clients send the selected deck ID;
+    explicit `NULL` stays untracked, while older queued submissions without an
+    ID may still resolve by `(deck_owner, deck)` case/whitespace-insensitively.
+    `player_id` is nullable for guests/untracked players and uses `ON DELETE
+    SET NULL`; explicit `NULL` stays a guest, while older queued submissions
+    without a player ID may resolve by name. The recorded `player` text remains
+    intact. Deck rows are retained permanently:
     `archived` is reversible and removes a deck from setup without touching
     its `game_performance` links; `exclude` remains the distinct "Active
     hidden" status. `/players/archive_deck` archives/restores, and the legacy
@@ -320,7 +344,7 @@ not by re-deriving the transform math a fourth time.
   - Deck names remain reserved for an owner after archiving. Reusing the name
     could merge the old and new deck's stats because those are grouped by
     display name; keeping names reserved preserves distinct game histories.
-  - `lands_infinite`/`rocks_infinite`/`dorks_infinite` (BOOLEAN, default
+  - `lands_infinite`/`other_mana_sources_infinite` (BOOLEAN, default
     FALSE): a deck "went infinite" on that count. The frontend's end-of-game
     picker has an ∞ toggle that sends the string `'infinite'` instead of a
     number; `/submit` stores count `NULL` + flag `TRUE`, so a huge sentinel
@@ -328,7 +352,10 @@ not by re-deriving the transform math a fourth time.
     "Mana / turn" and show a separate "Went infinite ×N" tile (player + deck
     pages). Added via `scripts/migrations/001_infinite_mana.sql` — the
     migration must run **before** deploying the `main.py` that reads these
-    columns, since `/stats/data` and `/submit` both reference them.
+    columns, since `/stats/data` and `/submit` both reference them. Migration
+    `008_other_mana_sources.sql` combines the former rocks+dorks count into
+    `other_mana_sources` and carries forward an infinite flag if either old
+    category was infinite; apply it before deploying the new app code.
   - Renaming a deck (`update_deck`) doesn't fork its stats history, since
     `deck_id` stays the same even though the `deck` text column on old rows
     keeps the pre-rename name (confirmed via direct test during the
@@ -337,6 +364,33 @@ not by re-deriving the transform math a fourth time.
 ### Endpoints
 
 - `GET /players` — all players + all decks (including excluded ones), pfp.
+- Manual decks remain editable and can optionally include an Archidekt deck ID.
+  If a manual deck appears in a folder, sync reuses the same row and refreshes
+  its Archidekt metadata. `is_manual` prevents folder removal from archiving it.
+- `POST /players/sync_folder` — preview when `confirm=false`; on confirmation,
+  fetch the public Archidekt folder and its decks, upsert by
+  `(owner_id, archidekt_deck_id)`, add membership for rows present in this
+  folder, and archive folder-managed rows only when they have no remaining
+  folder membership. Successful detail fetches
+  update the Archidekt deck name and metadata without changing the nickname.
+  The preview issues a short-lived token; confirmation rechecks folder
+  membership and reuses its deck details when available, reducing duplicate
+  API requests. An incomplete folder listing makes no changes. Individual
+  deck-detail failures do not block membership reconciliation: matching rows
+  remain active, but their names/details do not refresh and unreadable new
+  decks are not added. The API retries transient 429/5xx/network failures and
+  reports per-deck errors. Existing game-linked deck rows are never deleted.
+  URLs and numeric folder IDs are both accepted. Manage
+  Players can preview and sync every configured folder sequentially; each
+  folder apply is its own transaction, so a failure can leave a partial batch.
+  Removing a folder removes only its memberships and archives folder-managed
+  decks that no longer belong to any configured folder.
+- `POST /players/select_commander` — change the local image commander for a
+  synced partner deck. The choice is retained on subsequent syncs while that
+  commander remains in the deck.
+- `POST /players/set_deck_nickname` — update a deck's optional player-facing
+  nickname. A blank nickname displays the Archidekt deck name.
+- `POST /players/set_deck_exclude` — retain the separate active-hidden toggle.
 - `GET /stats/data` — `{games: [...], performance: [...]}`, field names chosen
   to exactly match what the stats pages' fetch/normalize layer already
   expects (see "The stats pages" below) — read by the stats pages, not by
@@ -453,7 +507,7 @@ A **"Local Games" viewer** exists in Settings (`showGameLog` state) specifically
 this permanent local record is actually visible, not just present in storage. It
 lists every locally-cached game, most recent first, each showing: formatted
 date/time, a Synced/Pending status pill, the winner + their deck (🏆), a per-player
-line (name, deck, and Win/"Out T5"/—), and turn count + mulligan type. A **"Clear
+line (name, deck, and Win/"Out T5"/—), and turn count. A **"Clear
 Synced Games (N)"** button sits at the bottom of that view (confirm dialog first,
 explicit that it only clears the *local* copy, not the sheet) — this is the only
 thing that ever removes a synced entry, and it's manual, on purpose.
@@ -572,7 +626,7 @@ mid-setup-wizard progress) survives navigating away (e.g. to the stats pages) or
 fully closing and reopening the app — previously this lived only in React state and
 a full page reload silently wiped it. Rehydrated once on mount via a `useRef`-gated
 one-time read (`cachedGameRef`), written on every change via a `useEffect`
-depending on `[gameStarted, turn, firstSeatIndex, mulliganType, seats]`.
+depending on `[gameStarted, turn, firstSeatIndex, seats]`.
 
 **This cache and `pendingGames` do not interact.** Submitting a game resets the
 live-game state to fresh defaults (which the persistence effect then correctly
@@ -766,14 +820,15 @@ The group shouldn't need to ask what a stat means. So on all three pages:
 - **Winner detection is NOT derived from `Player_Performance`'s `Turn_Died`
   text column.** That field turned out to be written inconsistently across the
   sheet's real history — sometimes literally `"win"`, sometimes blank for the
-  winner. Instead, winner status is cross-referenced against
-  `Game_Summary`'s `(GameID, Winner_Player)` pairs, matched case/whitespace-
-  insensitively via a `normKey`-based composite key, since that field has proven
-  reliable (it's what already correctly powers "Reigning Champion" in Awards).
+  winner. `games.winner_performance_id` points at the canonical participant
+  snapshot selected from the reliable `Game_Summary` winner fields. The API
+  materializes `Winner_Player` from that reference, and stats cross-reference
+  `(GameID, Winner_Player)` pairs case/whitespace-insensitively via a
+  `normKey`-based composite key, which correctly powers "Reigning Champion".
 - **Guest exclusion**: any row where `Player` (or a game's `Winner_Player`)
   normalizes to `"guest"` is excluded from person-attributed stats and awards, but
   **table-wide facts still include every logged game regardless of who won it**
-  (total games, avg turn, seat rates, mulligan habits, monthly trend) — this is a
+  (total games, avg turn, seat rates, monthly trend) — this is a
   deliberate distinction, not an inconsistency; don't "fix" it into uniform
   exclusion.
 - **A real, found-and-fixed bug**: `seatWins` (numerator, "did this seat's
@@ -824,9 +879,9 @@ otherwise have silently disagreed with what it was supposed to be guarding.
 - All three pages now have **identical** nav-links: `Overview / Players / Decks`,
   confirmed byte-identical across all three files. (`index.html` used to have a
   much longer list of in-page section anchors instead — Rivalries, Awards,
-  Activity, Mulligans, Colors, Seats — which were removed per explicit request in
-  favor of consistency across pages; the sections themselves and their `id`
-  attributes are untouched, just no longer linked from the nav bar.)
+  Activity, Colors, Seats — which were removed per explicit request in
+  favor of consistency across pages; the mulligan section was later removed
+  because current games no longer collect that value.)
 - **Mobile nav was completely hidden** (`.nav-links { display: none; }` below
   640px) — pre-existing, not introduced by the above changes, but directly
   undermined by them once discovered, since the whole point of adding
@@ -837,7 +892,7 @@ otherwise have silently disagreed with what it was supposed to be guarding.
 
 ## Service worker (`sw.js`)
 
-Currently `CACHE_NAME = 'mtg-tracker-v10'` (v10: escape database-backed text in stats pages; v9: archived-deck support; v8 preceded this; v7: new icons precached; v6 was the infinite-mana stats change; earlier bumped from `v4` when
+Currently `CACHE_NAME = 'mtg-tracker-v11'` (v11: remove mulligan stats UI; v10: escape database-backed text in stats pages; v9: archived-deck support; v8 preceded this; v7: new icons precached; v6 was the infinite-mana stats change; earlier bumped from `v4` when
 `stats-shared.js` was added to the precache list during the Postgres
 migration — a version bump is what actually triggers the install/activate
 cycle that deletes stale cache keys; just changing cached *content* without
@@ -927,7 +982,8 @@ none of these deliberate decisions gets accidentally re-litigated or reverted.
   it was deliberately resolved this way rather than left unresolved.
 - **Schema**: see "Schema (Postgres)" under `main.py` above for the literal
   tables/columns, and particularly the `game_performance.deck_id` design
-  (nullable FK, `ON DELETE RESTRICT`) — that wasn't in the original plan, it
+  (nullable FK, `ON DELETE RESTRICT`) and `games.winner_performance_id`
+  reference — that wasn't in the original plan, it
   came out of a design discussion partway through about deck identity: the old
   Sheets-era code (and the stats pages' own aggregation) identified a deck
   purely by its display name, which meant renaming a deck forked its stats
@@ -960,6 +1016,36 @@ none of these deliberate decisions gets accidentally re-litigated or reverted.
   unpooled Neon connection. It adds the archive flag and changes player
   deletion's owner FK to `RESTRICT`; the API also refuses deleting players
   who still own decks.
+- **Archidekt folder migration**: before deploying folder sync, run
+  `scripts/migrations/003_archidekt_folders.sql` against the unpooled Neon
+  connection. It adds the player folder ID and deck source metadata, and
+  backfills numeric Archidekt deck IDs from existing deck URLs. It deliberately
+  leaves player folder IDs blank for manual configuration.
+- **Remove redundant deck URLs**: after migration 003 has populated
+  `archidekt_deck_id`, run `scripts/migrations/007_remove_archidekt_url.sql`
+  before deploying code that no longer reads `decks.archidekt`. Links are
+  constructed from the stored ID.
+- **Winner normalization migration**: before deploying code that uses
+  `games.winner_performance_id`, run
+  `scripts/migrations/004_normalize_game_winner.sql` against the unpooled Neon
+  connection. It matches each stored winner to the corresponding performance
+  snapshot, verifies every named winner matched, then removes the duplicate
+  winner name/deck/seat columns from `games`. The migration rolls back without
+  dropping those columns if any winner cannot be matched.
+- **Player ordering migration**: run
+  `scripts/migrations/005_remove_player_sort_order.sql` against the unpooled
+  Neon connection before deploying code that orders players by `id`. It drops
+  the obsolete ordering column; worksheet import order remains represented by
+  the IDs assigned during backfill.
+- **Mulligan type removal**: run
+  `scripts/migrations/009_remove_mulligan_type.sql` to drop the obsolete column;
+  the historical values are intentionally discarded.
+- **Deck nickname and player identity migration**: run
+  `scripts/migrations/006_deck_nicknames_and_player_refs.sql` against the
+  unpooled branch connection before deploying the code that reads `nickname`
+  or writes `game_performance.player_id`. Existing exact player-name matches
+  are linked; unmatched historical participants remain snapshots with a NULL
+  player reference.
 
 ## House rules for working on this codebase
 

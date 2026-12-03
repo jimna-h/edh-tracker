@@ -59,7 +59,7 @@ async function fetchStatsJSON(){
 // doesn't have it excluded or archived; "owned" mirrors that same active set. The
 // Players table (via GET /players) is the authoritative deck registry, so
 // its Color_ID should win over whatever Player_Performance's own Color_ID
-// has for that deck, and its deck_name is the canonical display name for a
+// has for that deck, and its deck name/nickname is the canonical display name for a
 // given deck_id (see normalizeStatsData's DeckId override - a deck logged
 // once as "Jodah" and once as "Jodah " with a trailing space would otherwise
 // show up as two separate deck entries despite deck_id already correctly
@@ -80,16 +80,22 @@ function buildPlayerDeckMaps(playersData){
     (p.decks || []).forEach(d => {
       const dn = d.deck;
       if (!dn) return;
+      const displayName = (d.nickname || '').trim() || dn.trim();
       const colorId = d.colors || '';
       if (d.archived){
         archivedSet.add(normKey(dn));
+        if (displayName !== dn.trim()) archivedSet.add(normKey(displayName));
       }
       if (!d.exclude && !d.archived){
         activeSet.add(normKey(dn));
-        ownedList.push({ name: dn.trim(), colorId: colorId.trim() });
+        if (displayName !== dn.trim()) activeSet.add(normKey(displayName));
+        ownedList.push({ name: displayName, colorId: colorId.trim() });
       }
-      if (colorId.trim()) deckColorFromSheet[normKey(dn)] = colorId.trim();
-      if (d.id != null) deckNameById[d.id] = dn.trim();
+      if (colorId.trim()) {
+        deckColorFromSheet[normKey(dn)] = colorId.trim();
+        deckColorFromSheet[normKey(displayName)] = colorId.trim();
+      }
+      if (d.id != null) deckNameById[d.id] = displayName;
     });
     activeDecksByOwner[name] = activeSet;
     archivedDecksByOwner[name] = archivedSet;
@@ -203,13 +209,20 @@ function normalizeStatsData(statsData, playersData){
   // Winner detection is NOT derived from Player_Performance's Turn_Died text.
   // That field is inconsistent - sometimes literally "win", sometimes blank
   // for the winner - so no single string match reliably identifies a winning
-  // row. Game_Summary's GameID -> Winner_Player pairing has proven reliable
-  // (it's what powers Awards/Reigning Champion correctly), so cross-reference
-  // against that instead: a Player_Performance row is a win iff its
-  // (GameID, Player) matches a (GameID, Winner_Player) pair.
+  // row. The API materializes Winner_Player from games.winner_performance_id,
+  // the explicit reference to the canonical performance snapshot. Cross-reference
+  // that value so Awards/Reigning Champion use the same reliable winner source.
+  const performanceKey = (gameId, performanceId) => String(gameId) + '|||' + String(performanceId);
+  const winningPerformanceRows = new Set(
+    games.filter(g => g.Winner_Performance_ID != null)
+      .map(g => performanceKey(g.GameID, g.Winner_Performance_ID))
+  );
+  // Older cached payloads don't carry the stable performance IDs yet. Keep a
+  // name fallback only for those; the current API always marks the exact row.
   const pairKey = (gameId, player) => normKey(gameId) + '|||' + normKey(player);
-  const winnerPairs = new Set(
-    games.filter(g => g.Winner_Player).map(g => pairKey(g.GameID, g.Winner_Player))
+  const legacyWinnerPairs = new Set(
+    games.filter(g => g.Winner_Performance_ID == null && g.Winner_Player)
+      .map(g => pairKey(g.GameID, g.Winner_Player))
   );
 
   // Needed before the per-row loop below so the DeckId -> canonical-name and
@@ -220,13 +233,14 @@ function normalizeStatsData(statsData, playersData){
   perf.forEach(p => {
     p.Opening_Lands = parseFloat(p.Opening_Lands) || null;
     p.End_Lands = parseFloat(p.End_Lands) || null;
-    p.End_Rocks = (p.End_Rocks === null || p.End_Rocks === undefined) ? null : parseFloat(p.End_Rocks);
-    p.End_Dorks = (p.End_Dorks === null || p.End_Dorks === undefined) ? null : parseFloat(p.End_Dorks);
-    // "Went infinite" on lands/rocks/dorks this game - the count itself is null then.
+    p.End_Other_Mana_Sources = (p.End_Other_Mana_Sources === null || p.End_Other_Mana_Sources === undefined) ? null : parseFloat(p.End_Other_Mana_Sources);
+    // "Went infinite" on lands/other mana sources this game - the count itself is null then.
     // Pages leave these games out of mana averages and count them separately instead.
-    p.wentInfinite = !!(p.Lands_Infinite || p.Rocks_Infinite || p.Dorks_Infinite);
+    p.wentInfinite = !!(p.Lands_Infinite || p.Other_Mana_Sources_Infinite);
     const turnDiedRaw = p.Turn_Died;
-    p.isWin = winnerPairs.has(pairKey(p.GameID, p.Player));
+    p.isWin = p.PerformanceId != null
+      ? winningPerformanceRows.has(performanceKey(p.GameID, p.PerformanceId))
+      : legacyWinnerPairs.has(pairKey(p.GameID, p.Player));
     p.turnDiedNum = p.isWin ? null : (parseFloat(turnDiedRaw) || null);
     p.SeatNum = parseFloat(p.SeatNum) || null;
     // Only real links count as art - a non-link value (e.g. a deck name typed into the
@@ -271,7 +285,7 @@ function normalizeStatsData(statsData, playersData){
   // Games a guest won are excluded specifically from person-attributed
   // awards (fastest win / longest grind / reigning champion) - crediting
   // "Guest" as a standing record doesn't mean anything. Table-wide facts
-  // (total games, avg turn, seat rates, mulligan habits, monthly trend)
+  // (total games, avg turn, seat rates, monthly trend)
   // still include every logged game regardless of who won it.
   const gamesNonGuestWin = games.filter(g => !isGuest(g.Winner_Player));
 

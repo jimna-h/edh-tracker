@@ -196,7 +196,7 @@ section{ padding:64px 0; border-top:1px solid var(--line-soft); }
 .rowlist .r .stat .big{ font-size:16px; color:var(--text); font-weight:900; }
 .rowlist .r .stat .small{ font-size:10px; color:var(--text-faint); text-transform:uppercase; letter-spacing:.08em; font-weight:900; }
 
-/* Seat / mulligan bars */
+/* Seat bars */
 .hbar-row{ display:flex; align-items:center; gap:14px; padding:10px 0; }
 .hbar-label{ width:120px; flex:none; font-size:11px; color:var(--text-dim); text-transform:uppercase; letter-spacing:.06em; font-weight:900; }
 .hbar-track{ flex:1; height:20px; background:rgba(255,255,255,0.06); border-radius:999px; overflow:hidden; position:relative; }
@@ -374,7 +374,7 @@ async function renderAsync(data){
     const manaRows = rows.map(r => {
       if (r.wentInfinite) return null; // an infinite game has no meaningful per-turn number
       const turnsAlive = r.isWin ? r.gameEndTurn : r.turnDiedNum;
-      const manaTotal = (r.End_Lands!=null || r.End_Rocks!=null || r.End_Dorks!=null) ? (r.End_Lands||0)+(r.End_Rocks||0)+(r.End_Dorks||0) : null;
+      const manaTotal = (r.End_Lands!=null || r.End_Other_Mana_Sources!=null) ? (r.End_Lands||0)+(r.End_Other_Mana_Sources||0) : null;
       return (manaTotal!=null && turnsAlive) ? manaTotal/turnsAlive : null;
     }).filter(x=>x!=null);
     // Color devotion: of this player's ACTIVE, OWNED decks (per their own
@@ -486,18 +486,6 @@ async function renderAsync(data){
     .map(c => ({ ...c, popularity: totalColorGames ? c.games/totalColorGames : 0 }))
     .sort((a,b) => b.popularity - a.popularity);
 
-  // ---------- mulligans ----------
-  const mullMap = {};
-  games.forEach(g => {
-    const t = g.Mulligan_Type || 'Unknown';
-    if (!mullMap[t]) mullMap[t] = { count:0, turns:[] };
-    mullMap[t].count++;
-    if (g.End_Turn) mullMap[t].turns.push(g.End_Turn);
-  });
-  const mullStats = Object.entries(mullMap).map(([type,v]) => ({
-    type, count:v.count, pct: v.count/totalGames, avgTurn: mean(v.turns)
-  })).sort((a,b)=> b.count - a.count);
-
   // ---------- trend by month ----------
   const monthMap = {};
   dateSorted.forEach(g => {
@@ -551,7 +539,7 @@ async function renderAsync(data){
     .filter(p => p.gamesPlayed >= 2 && p.avgOpeningLands != null)
     .sort((a,b) => a.avgOpeningLands - b.avgOpeningLands || a.name.localeCompare(b.name))[0];
 
-  // Green Player: highest average mana development (lands+rocks+dorks per turn) — named for the ramp color, not deck color.
+  // Green Player: highest average mana development (lands + other mana sources per turn) — named for the ramp color, not deck color.
   const greenPlayer = playerStats
     .filter(p => p.gamesPlayed >= 2 && p.avgManaPerTurn != null)
     .sort((a,b) => b.avgManaPerTurn - a.avgManaPerTurn || a.name.localeCompare(b.name))[0];
@@ -770,21 +758,6 @@ async function renderAsync(data){
           ${monthStats.map(m => `<div class="tbar" style="height:${(m.count/maxMonthCount)*100}%"><span class="cnt">${m.count}</span><div class="tt">${m.count} games · avg T${fmt1(m.avgTurn)}</div></div>`).join('')}
         </div>
         <div class="trend-axis">${monthStats.map(m => `<span>${m.label}<small>T${fmt1(m.avgTurn)}</small></span>`).join('')}</div>
-      </div>
-    </div>
-  </section>
-  <section id="mulligans">
-    <div class="wrap">
-      <div class="section-head">
-        <div><h2>Mulligan habits</h2><div class="section-desc">Mulligan rule chosen, out of ${totalGames} games.</div></div>
-        <div class="idx">05 / MULLIGANS</div>
-      </div>
-      <div class="panel" style="padding:24px 24px 10px;">
-        ${mullStats.map(m => `<div class="hbar-row">
-          <div class="hbar-label">${escapeHTML(m.type)}</div>
-          <div class="hbar-track"><div class="hbar-fill" style="width:${m.pct*100}%"></div></div>
-          <div class="hbar-val">${pct(m.pct)}<span class="hbar-n">${m.count} game${m.count===1?'':'s'}</span></div>
-        </div>`).join('')}
       </div>
     </div>
   </section>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mtg-tracker-v10';
+const CACHE_NAME = 'mtg-tracker-v11';
 // v2: the old image cache stored responses without checking them, so a single failed
 // load (e.g. a bad art URL or a network blip) stayed broken forever - bumping flushes it.
 const IMAGE_CACHE = 'mtg-images-v2';

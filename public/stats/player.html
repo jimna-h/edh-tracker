@@ -199,7 +199,7 @@ section{ padding:64px 0; border-top:1px solid var(--line-soft); }
 .rowlist.with-thumbs .r{ grid-template-columns: 24px 42px 1fr auto; }
 .deck-thumb{ width:42px; height:42px; border-radius:8px; object-fit:cover; background:rgba(255,255,255,0.05); flex:none; display:block; }
 
-/* Seat / mulligan bars */
+/* Seat bars */
 .hbar-row{ display:flex; align-items:center; gap:14px; padding:10px 0; }
 .hbar-label{ width:120px; flex:none; font-size:11px; color:var(--text-dim); text-transform:uppercase; letter-spacing:.06em; font-weight:900; }
 .hbar-track{ flex:1; height:20px; background:rgba(255,255,255,0.06); border-radius:999px; overflow:hidden; position:relative; }
@@ -528,7 +528,7 @@ async function renderAsync(data){
     const manaRows = rows.map(r => {
       if (r.wentInfinite) return null; // an infinite game has no meaningful per-turn number
       const turnsAlive = r.isWin ? r.gameEndTurn : r.turnDiedNum;
-      const manaTotal = (r.End_Lands!=null || r.End_Rocks!=null || r.End_Dorks!=null) ? (r.End_Lands||0)+(r.End_Rocks||0)+(r.End_Dorks||0) : null;
+      const manaTotal = (r.End_Lands!=null || r.End_Other_Mana_Sources!=null) ? (r.End_Lands||0)+(r.End_Other_Mana_Sources||0) : null;
       return (manaTotal!=null && turnsAlive) ? manaTotal/turnsAlive : null;
     }).filter(x=>x!=null);
     const avgManaPerTurn = mean(manaRows);
@@ -766,7 +766,7 @@ async function renderAsync(data){
       <section id="mana">
         <div class="wrap">
           <div class="section-head">
-            <div><h2>Mana development</h2><div class="section-desc">Lands + rocks + dorks ÷ turns survived.</div></div>
+            <div><h2>Mana development</h2><div class="section-desc">Lands + other mana sources ÷ turns survived.</div></div>
             <div class="idx">04 / MANA</div>
           </div>
           <div class="grid grid-3">

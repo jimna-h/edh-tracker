@@ -15,6 +15,7 @@ Usage:
 
 import json
 import os
+import re
 import sys
 from datetime import datetime
 
@@ -62,10 +63,15 @@ def parse_timestamp(raw_ts):
         return datetime.now(pytz.timezone("America/Denver"))
 
 
+def parse_archidekt_deck_id(value):
+    match = re.search(r"(?:^|/)decks/(\d+)(?:[/?#]|$)", value or "", re.IGNORECASE)
+    return match.group(1) if match else None
+
+
 def backfill_players(gs_client, conn):
     sh = gs_client.open_by_key(PLAYERS_ID)
     with conn.cursor() as cur:
-        for sort_order, ws in enumerate(sh.worksheets()):
+        for ws in sh.worksheets():
             rows = ws.get_all_values()
             pfp_url = ""
             deck_rows = []
@@ -76,7 +82,7 @@ def backfill_players(gs_client, conn):
                 art_url_partner = row[2] if len(row) > 2 else ""
                 color_id = row[3] if len(row) > 3 else ""
                 exclude = (row[4] if len(row) > 4 else "").strip().upper() == "TRUE"
-                archidekt = row[5] if len(row) > 5 else ""
+                archidekt_deck_id = parse_archidekt_deck_id(row[5] if len(row) > 5 else "")
 
                 if deck_name.upper() == "PFP":
                     pfp_url = art_url
@@ -88,13 +94,13 @@ def backfill_players(gs_client, conn):
                             art_url_partner,
                             color_id,
                             exclude,
-                            archidekt,
+                            archidekt_deck_id,
                         )
                     )
 
             cur.execute(
-                "INSERT INTO players (name, pfp_url, sort_order) VALUES (%s, %s, %s) RETURNING id",
-                (ws.title, pfp_url, sort_order),
+                "INSERT INTO players (name, pfp_url) VALUES (%s, %s) RETURNING id",
+                (ws.title, pfp_url),
             )
             owner_id = cur.fetchone()[0]
 
@@ -104,11 +110,11 @@ def backfill_players(gs_client, conn):
                 art_url_partner,
                 color_id,
                 exclude,
-                archidekt,
+                archidekt_deck_id,
             ) in enumerate(deck_rows):
                 cur.execute(
                     """
-                    INSERT INTO decks (owner_id, deck_name, art_url, art_url_partner, color_id, exclude, archidekt, row_order)
+                    INSERT INTO decks (owner_id, deck_name, art_url, art_url_partner, color_id, exclude, archidekt_deck_id, row_order)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                     (
@@ -118,7 +124,7 @@ def backfill_players(gs_client, conn):
                         art_url_partner,
                         color_id,
                         exclude,
-                        archidekt,
+                        archidekt_deck_id,
                         row_order,
                     ),
                 )
@@ -134,13 +140,14 @@ def backfill_games(gs_client, conn):
 
     summary_rows = summary_ws.get_all_values()[1:]
     performance_rows = performance_ws.get_all_values()[1:]
+    winner_by_game = {}
+    winner_candidates_by_game = {}
 
     with conn.cursor() as cur:
         for row in summary_rows:
             if len(row) < 1 or not row[0]:
                 continue
             game_id = row[0]
-            mulligan_type = row[1] if len(row) > 1 else ""
             winner_seat_position = row[2] if len(row) > 2 else None
             winner_player = row[3] if len(row) > 3 else None
             winner_deck = row[4] if len(row) > 4 else None
@@ -152,19 +159,20 @@ def backfill_games(gs_client, conn):
                 if len(row) > 6
                 else datetime.now(pytz.timezone("America/Denver"))
             )
+            winner_by_game[game_id] = {
+                "player": winner_player or "",
+                "deck": winner_deck or "",
+                "seat": winner_seat_position or "",
+            }
 
             cur.execute(
                 """
-                INSERT INTO games (id, mulligan_type, winner_seat_position, winner_player, winner_deck, turn_count, played_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO games (id, turn_count, played_at)
+                VALUES (%s, %s, %s)
                 ON CONFLICT (id) DO NOTHING
             """,
                 (
                     game_id,
-                    mulligan_type,
-                    winner_seat_position,
-                    winner_player,
-                    winner_deck,
                     turn_count,
                     played_at,
                 ),
@@ -197,28 +205,66 @@ def backfill_games(gs_client, conn):
             )
             deck_row = cur.fetchone()
             deck_id = deck_row[0] if deck_row else None
+            cur.execute("SELECT id FROM players WHERE name = %s", (col(1) or "",))
+            player_row = cur.fetchone()
+            player_id = player_row[0] if player_row else None
 
             cur.execute(
                 """
                 INSERT INTO game_performance
-                    (game_id, deck_id, player, deck, deck_owner, start_lands, lands, rocks, dorks, turn_died, seat_position, colors, art_url)
+                    (game_id, player_id, deck_id, seat_position, turn_died,
+                    start_lands, lands, other_mana_sources, player, deck, deck_owner, colors, art_url)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
             """,
                 (
                     col(0),
+                    player_id,
                     deck_id,
+                    col(9),
+                    col(8),
+                    col_int(4),
+                    col_int(5),
+                    (col_int(6) or 0) + (col_int(7) or 0)
+                    if col_int(6) is not None or col_int(7) is not None
+                    else None,
                     col(1) or "",
                     deck_name,
                     deck_owner,
-                    col_int(4),
-                    col_int(5),
-                    col_int(6),
-                    col_int(7),
-                    col(8),
-                    col(9),
                     col(10) or "",
                     col(11) or "",
                 ),
+            )
+            performance_id = cur.fetchone()[0]
+            winner = winner_by_game.get(col(0), {})
+            player_matches = (col(1) or "").strip().casefold() == winner.get("player", "").strip().casefold()
+            deck_matches = not winner.get("deck") or (deck_name or "").strip().casefold() == winner["deck"].strip().casefold()
+            seat_matches = not winner.get("seat") or (col(9) or "").strip().casefold() == winner["seat"].strip().casefold()
+            if winner.get("player") and player_matches and deck_matches:
+                winner_candidates_by_game.setdefault(col(0), []).append((performance_id, seat_matches))
+
+        winner_performance_by_game = {}
+        ambiguous_winners = []
+        for game_id, winner in winner_by_game.items():
+            if not winner["player"]:
+                continue
+            candidates = winner_candidates_by_game.get(game_id, [])
+            seat_matches = [performance_id for performance_id, matched in candidates if matched]
+            if len(seat_matches) == 1:
+                winner_performance_by_game[game_id] = seat_matches[0]
+            elif len(candidates) == 1:
+                winner_performance_by_game[game_id] = candidates[0][0]
+            else:
+                ambiguous_winners.append(game_id)
+        if ambiguous_winners:
+            raise ValueError(
+                "Could not uniquely match recorded winners to performance rows for game(s): "
+                + ", ".join(ambiguous_winners[:10])
+            )
+        for game_id, performance_id in winner_performance_by_game.items():
+            cur.execute(
+                "UPDATE games SET winner_performance_id = %s WHERE id = %s",
+                (performance_id, game_id),
             )
 
     conn.commit()
