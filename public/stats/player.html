@@ -380,7 +380,7 @@ footer .refresh-btn:hover{ background:var(--panel-hover); }
 
 <!-- Versioned so a page never runs against an older cached copy of the shared script
      (the service worker serves scripts stale-while-revalidate). Bump with sw.js CACHE_NAME. -->
-<script src="stats-shared.js?v=10"></script>
+<script src="stats-shared.js?v=12"></script>
 <script>
 
 // Re-sorts a rowlist by swapping which precomputed order/rank each row uses
@@ -525,14 +525,20 @@ async function renderAsync(data){
       return { label:b, games:bRows.length, winRate: bRows.length ? w/bRows.length : null };
     });
 
-    const manaRows = rows.map(r => {
-      if (r.wentInfinite) return null; // an infinite game has no meaningful per-turn number
+    const landsPerTurnRows = rows.map(r => {
+      if (r.landsWentInfinite) return null;
       const turnsAlive = r.isWin ? r.gameEndTurn : r.turnDiedNum;
-      const manaTotal = (r.End_Lands!=null || r.End_Other_Mana_Sources!=null) ? (r.End_Lands||0)+(r.End_Other_Mana_Sources||0) : null;
-      return (manaTotal!=null && turnsAlive) ? manaTotal/turnsAlive : null;
+      return (r.End_Lands!=null && turnsAlive) ? r.End_Lands/turnsAlive : null;
     }).filter(x=>x!=null);
-    const avgManaPerTurn = mean(manaRows);
-    const infiniteGames = rows.filter(r => r.wentInfinite).length;
+    const otherSourcesPerTurnRows = rows.map(r => {
+      if (r.otherManaSourcesWentInfinite) return null;
+      const turnsAlive = r.isWin ? r.gameEndTurn : r.turnDiedNum;
+      return (r.End_Other_Mana_Sources!=null && turnsAlive) ? r.End_Other_Mana_Sources/turnsAlive : null;
+    }).filter(x=>x!=null);
+    const avgLandsPerTurn = mean(landsPerTurnRows);
+    const avgOtherSourcesPerTurn = mean(otherSourcesPerTurnRows);
+    const landsInfiniteGames = rows.filter(r => r.landsWentInfinite).length;
+    const otherSourcesInfiniteGames = rows.filter(r => r.otherManaSourcesWentInfinite).length;
 
     // Playing as [color]: this player's own win rate broken out by which
     // colors THEIR deck ran that game (a WU deck's game counts toward both).
@@ -766,12 +772,12 @@ async function renderAsync(data){
       <section id="mana">
         <div class="wrap">
           <div class="section-head">
-            <div><h2>Mana development</h2><div class="section-desc">Lands + other mana sources ÷ turns survived.</div></div>
+            <div><h2>Mana development</h2><div class="section-desc">Separate averages by category, divided by turns survived. Infinite games are excluded only from that category.</div></div>
             <div class="idx">04 / MANA</div>
           </div>
-          <div class="grid grid-3">
-            <div class="hero-stat"><div class="num">${fmt1(avgManaPerTurn)}</div><div class="lbl">Mana / turn</div><div class="sub2">${manaRows.length} game${manaRows.length===1?'':'s'}</div></div>
-            ${infiniteGames ? `<div class="hero-stat"><div class="num">∞ <span style="font-size:20px;">×${infiniteGames}</span></div><div class="lbl">Went infinite</div></div>` : ''}
+          <div class="grid grid-2">
+            <div class="hero-stat"><div class="num">${fmt1(avgLandsPerTurn)}</div><div class="lbl">Lands / turn</div><div class="sub2">${landsPerTurnRows.length} game${landsPerTurnRows.length===1?'':'s'}${landsInfiniteGames ? ` · ∞ in ${landsInfiniteGames}` : ''}</div></div>
+            <div class="hero-stat"><div class="num">${fmt1(avgOtherSourcesPerTurn)}</div><div class="lbl">Other sources / turn</div><div class="sub2">${otherSourcesPerTurnRows.length} game${otherSourcesPerTurnRows.length===1?'':'s'}${otherSourcesInfiniteGames ? ` · ∞ in ${otherSourcesInfiniteGames}` : ''}</div></div>
           </div>
         </div>
       </section>

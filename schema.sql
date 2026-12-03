@@ -35,6 +35,7 @@ CREATE TABLE player_archidekt_folders (
     id SERIAL PRIMARY KEY,
     player_id INT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
     folder_id TEXT NOT NULL,
+    folder_name TEXT NOT NULL DEFAULT '',
     UNIQUE (player_id, folder_id)
 );
 

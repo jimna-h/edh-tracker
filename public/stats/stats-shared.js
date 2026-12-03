@@ -232,11 +232,12 @@ function normalizeStatsData(statsData, playersData){
 
   perf.forEach(p => {
     p.Opening_Lands = parseFloat(p.Opening_Lands) || null;
-    p.End_Lands = parseFloat(p.End_Lands) || null;
-    p.End_Other_Mana_Sources = (p.End_Other_Mana_Sources === null || p.End_Other_Mana_Sources === undefined) ? null : parseFloat(p.End_Other_Mana_Sources);
-    // "Went infinite" on lands/other mana sources this game - the count itself is null then.
-    // Pages leave these games out of mana averages and count them separately instead.
-    p.wentInfinite = !!(p.Lands_Infinite || p.Other_Mana_Sources_Infinite);
+    const lands = p.End_Lands == null || p.End_Lands === '' ? null : Number(p.End_Lands);
+    const otherSources = p.End_Other_Mana_Sources == null || p.End_Other_Mana_Sources === '' ? null : Number(p.End_Other_Mana_Sources);
+    p.End_Lands = Number.isFinite(lands) ? lands : null;
+    p.End_Other_Mana_Sources = Number.isFinite(otherSources) ? otherSources : null;
+    p.landsWentInfinite = !!p.Lands_Infinite;
+    p.otherManaSourcesWentInfinite = !!p.Other_Mana_Sources_Infinite;
     const turnDiedRaw = p.Turn_Died;
     p.isWin = p.PerformanceId != null
       ? winningPerformanceRows.has(performanceKey(p.GameID, p.PerformanceId))
@@ -321,6 +322,121 @@ function normalizeStatsData(statsData, playersData){
 // present, an offline/failed refresh now re-shows the last good data instead
 // of the error screen.
 const STATS_CACHE_KEY = 'edh_stats_cache_v1';
+const STATS_RANGE_KEY = 'edh_stats_date_range_v1';
+const STATS_RANGE_LABELS = { all: 'All time', past12: 'Past 12 months', year: 'Current year' };
+let latestStatsPayload = null;
+let latestPlayersPayload = null;
+let latestStatsRenderer = null;
+
+function getStatsRange(){
+  try {
+    const value = localStorage.getItem(STATS_RANGE_KEY);
+    return Object.hasOwn(STATS_RANGE_LABELS, value) ? value : 'all';
+  } catch(e) { return 'all'; }
+}
+
+function dateKey(date){
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function gameDateKey(game){
+  const idMatch = String(game.GameID || '').match(/^G-(\d{4})(\d{2})(\d{2})-/);
+  if (idMatch) return `${idMatch[1]}-${idMatch[2]}-${idMatch[3]}`;
+  const timestamp = new Date(game.Timestamp || '');
+  return Number.isNaN(timestamp.getTime()) ? '' : dateKey(timestamp);
+}
+
+function statsForDateRange(statsData, range){
+  const games = (statsData.games || []).map(game => ({ ...game }));
+  const performances = (statsData.performance || []).map(row => ({ ...row }));
+  if (range === 'all') return { games, performance: performances };
+
+  const today = new Date();
+  let firstDay;
+  let lastDay = dateKey(today);
+  if (range === 'year') {
+    firstDay = `${today.getFullYear()}-01-01`;
+  } else {
+    const anniversary = new Date(today.getFullYear() - 1, today.getMonth(), today.getDate());
+    if (anniversary.getMonth() !== today.getMonth()) anniversary.setDate(0);
+    firstDay = dateKey(anniversary);
+  }
+  const selectedGames = games.filter(game => {
+    const day = gameDateKey(game);
+    return day && day >= firstDay && day <= lastDay;
+  });
+  const selectedIds = new Set(selectedGames.map(game => game.GameID));
+  return { games: selectedGames, performance: performances.filter(row => selectedIds.has(row.GameID)) };
+}
+
+function ensureStatsRangeStyles(){
+  if (document.getElementById('statsRangeStyles')) return;
+  const style = document.createElement('style');
+  style.id = 'statsRangeStyles';
+  style.textContent = `
+    .stats-range-toggle{display:flex;align-items:center;gap:3px;padding:3px;border:1px solid var(--line);border-radius:999px;background:var(--panel);flex:none}
+    .stats-range-button{border:0;border-radius:999px;background:transparent;color:var(--text-dim);padding:7px 10px;font:900 10px/1.2 system-ui,sans-serif;letter-spacing:.02em;white-space:nowrap;cursor:pointer}
+    .stats-range-button:hover{color:var(--text);background:var(--panel-hover)}
+    .stats-range-button[aria-pressed="true"]{color:var(--ink);background:var(--gold);}
+    @media(max-width:640px){.stats-range-toggle{order:3;width:max-content;max-width:100%;margin:0 auto}.stats-range-button{padding:7px 9px;font-size:9px}}
+  `;
+  document.head.appendChild(style);
+}
+
+function installStatsRangeToggle(){
+  const nav = document.querySelector('.nav-inner');
+  if (!nav) return;
+  ensureStatsRangeStyles();
+  const toggle = document.createElement('div');
+  toggle.className = 'stats-range-toggle';
+  toggle.setAttribute('role', 'group');
+  toggle.setAttribute('aria-label', 'Stats date range');
+  const selected = getStatsRange();
+  Object.entries(STATS_RANGE_LABELS).forEach(([value, label]) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'stats-range-button';
+    button.textContent = value === 'year' ? String(new Date().getFullYear()) : label;
+    button.title = value === 'year' ? label : label;
+    button.setAttribute('aria-pressed', String(selected === value));
+    button.addEventListener('click', () => {
+      try { localStorage.setItem(STATS_RANGE_KEY, value); } catch(e) { /* preference is optional */ }
+      if (latestStatsPayload && latestPlayersPayload && latestStatsRenderer) {
+        const scrollY = window.scrollY;
+        renderStatsRange(latestStatsRenderer, latestStatsPayload, latestPlayersPayload)
+          .then(() => window.scrollTo(0, scrollY));
+      }
+    });
+    toggle.appendChild(button);
+  });
+  nav.appendChild(toggle);
+}
+
+function renderEmptyStatsRange(){
+  const label = getStatsRange() === 'year' ? `${new Date().getFullYear()}` : STATS_RANGE_LABELS[getStatsRange()];
+  document.getElementById('app').innerHTML = `
+    <nav class="nav"><div class="nav-inner">
+      <a href="/" class="nav-mark" style="text-decoration:none;">‹ Sylvan Library</a>
+      <div class="nav-links"><a href="index.html">Overview</a><a href="player.html">Players</a><a href="deck.html">Decks</a></div>
+    </div></nav>
+    <main style="max-width:900px;margin:0 auto;padding:80px 24px;text-align:center">
+      <h1 style="font-size:clamp(24px,5vw,38px);font-weight:900">No games in ${escapeHTML(label)}</h1>
+      <p style="color:var(--text-dim);margin-top:12px">Choose another date range to see recorded games.</p>
+    </main>`;
+}
+
+async function renderStatsRange(renderFn, statsData, playersData){
+  latestStatsPayload = statsData;
+  latestPlayersPayload = playersData;
+  latestStatsRenderer = renderFn;
+  const selected = statsForDateRange(statsData, getStatsRange());
+  if (!selected.games.length) {
+    renderEmptyStatsRange();
+  } else {
+    await renderFn(normalizeStatsData(selected, playersData));
+  }
+  installStatsRangeToggle();
+}
 
 function loadStatsCache(){
   try {
@@ -391,8 +507,7 @@ async function initStatsPage(renderFn){
 
   if (cached) {
     try {
-      const data = normalizeStatsData(cached.statsData, cached.playersData);
-      await renderFn(data);
+      await renderStatsRange(renderFn, cached.statsData, cached.playersData);
       setFetchedBadge(cached.fetchedAt, 'refreshing…');
       renderedFromCache = true;
     } catch(e) { /* corrupted/stale-shape cache - fall through to live fetch */ }
@@ -407,8 +522,7 @@ async function initStatsPage(renderFn){
     const unchanged = renderedFromCache && JSON.stringify([statsData, playersData]) === cachedRaw;
     if (!unchanged) {
       const scrollY = window.scrollY;
-      const data = normalizeStatsData(statsData, playersData);
-      await renderFn(data);
+      await renderStatsRange(renderFn, statsData, playersData);
       if (renderedFromCache) window.scrollTo(0, scrollY);
     }
     saveStatsCache(statsData, playersData);

@@ -1459,10 +1459,14 @@ export default function App() {
   const [showPlayerEditor, setShowPlayerEditor] = useState(false);
   const [showGameLog, setShowGameLog] = useState(false);
   const [expandedPlayer, setExpandedPlayer] = useState(null);
+  const [showArchivedDecks, setShowArchivedDecks] = useState(false);
   const [openDeckMenuId, setOpenDeckMenuId] = useState(null);
   const [deckNicknameDraft, setDeckNicknameDraft] = useState('');
   const [folderDraft, setFolderDraft] = useState('');
   const [editingDeck, setEditingDeck] = useState(null);
+  const [mergeMode, setMergeMode] = useState(false);
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [mergeSourceIds, setMergeSourceIds] = useState([]);
   const [editorBusy, setEditorBusy] = useState(false);
 
   const selectTableLayout = (mode) => {
@@ -1639,7 +1643,7 @@ export default function App() {
     return responseBody;
   };
 
-  const syncPlayerFolder = async (playerName, requestedFolder = folderDraft) => {
+  const syncPlayerFolder = async (playerName, requestedFolder = folderDraft, existingFolder = false) => {
     const folderValue = requestedFolder.trim();
     if (!folderValue) {
       dialogs.alert({ title: 'Folder Required', message: 'Enter an Archidekt folder ID or folder URL first.' });
@@ -1660,14 +1664,14 @@ export default function App() {
       ].filter(Boolean).join('\n');
       const confirmed = await dialogs.confirm({
         title: 'Sync Archidekt Folder?',
-        message: 'Found ' + preview.listed + ' deck(s) in folder ' + preview.folder_id + '.\n\n'
+        message: 'Found ' + preview.listed + ' deck(s) in “' + (preview.folder_name || `Folder ${preview.folder_id}`) + '” (ID ' + preview.folder_id + ').\n\n'
           + (details || 'No deck changes.') + '\n\nArchived deck history will be retained.',
         confirmLabel: 'Sync Folder',
       });
       if (!confirmed) return;
 
       const result = await requestFolderSync(playerName, folderValue, true, preview.sync_token);
-      setFolderDraft(result.folder_id || folderValue);
+      if (!existingFolder) setFolderDraft('');
       await refetchPlayers();
       setWriteBlock(null);
       dialogs.alert({
@@ -1684,7 +1688,10 @@ export default function App() {
 
   const syncAllPlayerFolders = async () => {
     const targets = playerDataMap.flatMap(player =>
-      (player.archidektFolders || []).map(folderId => ({ playerName: player.player_name, folderId }))
+      (player.archidektFolders || []).map(folder => {
+        const normalized = typeof folder === 'string' ? { folderId: folder, name: `Folder ${folder}` } : folder;
+        return { playerName: player.player_name, folderId: normalized.folderId, folderName: normalized.name };
+      })
     );
     if (!targets.length) {
       dialogs.alert({ title: 'No Folders Configured', message: 'Add a public Archidekt folder to one or more players first.' });
@@ -1712,8 +1719,8 @@ export default function App() {
         return;
       }
 
-      const previewLines = previews.map(({ playerName, preview }) =>
-        `${playerName}: +${(preview.added || []).length} new, ${(preview.updated || []).length} updated, `
+      const previewLines = previews.map(({ playerName, folderName, preview }) =>
+        `${playerName} — ${preview.folder_name || folderName}: +${(preview.added || []).length} new, ${(preview.updated || []).length} updated, `
         + `${(preview.restored || []).length} restored, ${(preview.archived || []).length} to archive`
         + (preview.failed ? `, ${preview.failed} deck(s) unavailable` : '')
         + (preview.failed_decks?.length ? ` (${preview.failed_decks[0].id}: ${preview.failed_decks[0].error})` : '')
@@ -1747,6 +1754,62 @@ export default function App() {
         message: `Synced ${synced.length} of ${previews.length} previewed folder(s).`
           + (applyFailures.length ? `\n\n${applyFailures.map(item => `${item.playerName}: ${item.message}`).join('\n')}` : ''),
       });
+    } finally {
+      setEditorBusy(false);
+    }
+  };
+
+  const mergeSelectedDecks = async (player) => {
+    const targetDeckId = Number(mergeTargetId);
+    if (!Number.isInteger(targetDeckId) || mergeSourceIds.length === 0) {
+      dialogs.alert({ title: 'Choose Decks', message: 'Choose the deck to keep and at least one manual deck to merge into it.' });
+      return;
+    }
+    const targets = (player.decks || []).filter(deck => deck.id === targetDeckId && deck.inArchidektFolder && !deck.archived);
+    const sources = (player.decks || []).filter(deck => mergeSourceIds.includes(deck.id) && !deck.inArchidektFolder);
+    if (!targets.length || sources.length !== mergeSourceIds.length) {
+      dialogs.alert({ title: 'Deck Selection Changed', message: 'Refresh the player list and choose an active folder deck and source decks outside folders.' });
+      return;
+    }
+    const confirmed = await dialogs.confirm({
+      title: 'Merge Duplicate Decks?',
+      message: `Move all ${sources.map(deck => `“${deck.deck}”`).join(', ')} game history to “${targets[0].deck}”, then remove the selected source deck records? Game snapshots and winner records are preserved.`,
+      confirmLabel: 'Merge Decks',
+      destructive: true,
+    });
+    if (!confirmed) return;
+
+    setEditorBusy(true);
+    const send = async (retried = false) => {
+      const response = await fetch(`${API_BASE}/players/merge_decks`, {
+        method: 'POST',
+        headers: writeHeaders(),
+        body: JSON.stringify({ player_name: player.player_name, target_deck_id: targetDeckId, source_deck_ids: mergeSourceIds }),
+      });
+      const result = await readJSON(response);
+      if (response.status === 401) {
+        setWriteBlock('passcode');
+        if (retried) throw new Error("That passcode wasn't accepted. Check it and try again.");
+        if (!(await promptForPasscode(loadPasscode()
+          ? "That passcode wasn't accepted. Enter the passcode for this server."
+          : 'Enter the table passcode to merge decks.'))) throw new Error('A table passcode is required to merge decks.');
+        setWriteBlock(null);
+        return send(true);
+      }
+      if (response.status === 503) setWriteBlock('server');
+      if (!response.ok) throw new Error(result?.error || 'Could not merge those decks.');
+      return result;
+    };
+    try {
+      const result = await send();
+      await refetchPlayers();
+      setWriteBlock(null);
+      setMergeMode(false);
+      setMergeTargetId('');
+      setMergeSourceIds([]);
+      dialogs.alert({ title: 'Decks Merged', message: `Moved ${result.history_rows} game history row(s) to “${result.target_deck}” and removed ${result.merged_decks.length} duplicate deck record(s).` });
+    } catch (error) {
+      dialogs.alert({ title: 'Merge Failed', message: error.message || 'Could not merge those decks.' });
     } finally {
       setEditorBusy(false);
     }
@@ -2422,6 +2485,10 @@ export default function App() {
                       } else if (openDeckMenuId !== null) {
                         setOpenDeckMenuId(null);
                       } else if (detailPlayer) {
+                        setShowArchivedDecks(false);
+                        setMergeMode(false);
+                        setMergeTargetId('');
+                        setMergeSourceIds([]);
                         setExpandedPlayer(null);
                       } else setShowPlayerEditor(false);
                     }}
@@ -2440,7 +2507,7 @@ export default function App() {
                       : detailPlayer ? detailPlayer.player_name : 'Players'}
                   </span>
                   <button
-                    onClick={() => { setShowPlayerEditor(false); setExpandedPlayer(null); setOpenDeckMenuId(null); setEditingDeck(null); setShowSettings(false); }}
+                    onClick={() => { setShowPlayerEditor(false); setExpandedPlayer(null); setOpenDeckMenuId(null); setEditingDeck(null); setShowArchivedDecks(false); setMergeMode(false); setMergeTargetId(''); setMergeSourceIds([]); setShowSettings(false); }}
                     className="flex items-center justify-center rounded-full"
                     style={{ width: 34, height: 34, backgroundColor: 'rgba(255,255,255,0.08)' }}
                   >
@@ -2483,6 +2550,10 @@ export default function App() {
                                 setFolderDraft('');
                                 setOpenDeckMenuId(null);
                                 setEditingDeck(null);
+                                setShowArchivedDecks(false);
+                                setMergeMode(false);
+                                setMergeTargetId('');
+                                setMergeSourceIds([]);
                                 setExpandedPlayer(p.player_name);
                               }}
                               className="flex flex-col items-center gap-2"
@@ -2564,7 +2635,7 @@ export default function App() {
                             </div>
                           </div>
 
-                          {deck.isManual && (
+                          {deck.isManual && !deck.inArchidektFolder && (
                             <button
                               onClick={() => {
                                 setEditingDeck({ isNew: false, originalDeck: deck.deck, deck: deck.deck, artUrl: deck.artUrl || '',
@@ -2706,16 +2777,22 @@ export default function App() {
 
                         <div className="w-full mb-6">
                           <span className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-2 block">Archidekt Folders</span>
-                          {(detailPlayer.archidektFolders || []).map(folderId => (
-                            <div key={folderId} className="flex items-center justify-between gap-2 mb-2 rounded-xl px-3 py-2" style={{ background: 'rgba(255,255,255,0.06)' }}>
-                              <span className="text-white/70 text-[11px] font-bold truncate">Folder {folderId}</span>
-                              <button disabled={editorBusy} onClick={() => syncPlayerFolder(detailPlayer.player_name, folderId)} className="text-[9px] font-black uppercase text-white/80 px-2 py-1">Sync</button>
-                              <button disabled={editorBusy} onClick={async () => {
-                                const ok = await dialogs.confirm({ title: 'Remove Folder?', message: `Remove folder ${folderId}? Decks found only in this folder will be archived.`, confirmLabel: 'Remove', destructive: true });
-                                if (ok) editorCall('/players/remove_folder', { player_name: detailPlayer.player_name, folder_id: folderId });
-                              }} className="text-[9px] font-black uppercase text-red-300 px-2 py-1">Remove</button>
-                            </div>
-                          ))}
+                          {(detailPlayer.archidektFolders || []).map(rawFolder => {
+                            const folder = typeof rawFolder === 'string' ? { folderId: rawFolder, name: `Folder ${rawFolder}` } : rawFolder;
+                            return (
+                              <div key={folder.folderId} className="flex items-center justify-between gap-2 mb-2 rounded-xl px-3 py-2" style={{ background: 'rgba(255,255,255,0.06)' }}>
+                                <div className="min-w-0 flex-1">
+                                  <span className="block text-white/80 text-[11px] font-bold truncate">{folder.name || `Folder ${folder.folderId}`}</span>
+                                  <span className="block text-white/30 text-[8px] font-semibold">ID {folder.folderId}</span>
+                                </div>
+                                <button disabled={editorBusy} onClick={() => syncPlayerFolder(detailPlayer.player_name, folder.folderId, true)} className="text-[9px] font-black uppercase text-white/80 px-2 py-1">Sync</button>
+                                <button disabled={editorBusy} onClick={async () => {
+                                  const ok = await dialogs.confirm({ title: 'Remove Folder?', message: `Remove “${folder.name || `Folder ${folder.folderId}`}”? Decks found only in this folder will be archived.`, confirmLabel: 'Remove', destructive: true });
+                                  if (ok) editorCall('/players/remove_folder', { player_name: detailPlayer.player_name, folder_id: folder.folderId });
+                                }} className="text-[9px] font-black uppercase text-red-300 px-2 py-1">Remove</button>
+                              </div>
+                            );
+                          })}
                           <label className="text-[10px] font-bold text-white/40 uppercase tracking-wide mb-1 block">Add a folder</label>
                           <input
                             type="text"
@@ -2746,13 +2823,63 @@ export default function App() {
 
                         <div className="flex items-center gap-3 mb-3">
                           <span className="text-white/35 font-black text-[11px] uppercase tracking-[0.25em] whitespace-nowrap">
-                            Decks ({(detailPlayer.decks || []).length})
+                            Active Decks ({(detailPlayer.decks || []).filter(deck => !deck.archived).length})
                           </span>
                           <div style={{ flex: 1, height: 1, backgroundColor: 'rgba(255,255,255,0.08)' }} />
                         </div>
 
+                        {!mergeMode ? (
+                          <button
+                            disabled={editorBusy || !(detailPlayer.decks || []).some(deck => deck.inArchidektFolder && !deck.archived)
+                              || !(detailPlayer.decks || []).some(deck => !deck.inArchidektFolder)}
+                            onClick={() => { setMergeMode(true); setMergeTargetId(''); setMergeSourceIds([]); }}
+                            className="font-black uppercase text-[10px] px-4 py-2 rounded-full self-start mb-3"
+                            style={{ background: 'rgba(255,255,255,0.1)', color: '#fff', opacity: editorBusy ? 0.5 : 1 }}
+                          >Merge Duplicate Decks</button>
+                        ) : (
+                          <div className="w-full rounded-2xl p-4 mb-4" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)' }}>
+                            <div className="flex items-center justify-between mb-3">
+                              <span className="text-white font-black uppercase text-[10px] tracking-wide">Merge duplicates</span>
+                              <button disabled={editorBusy} onClick={() => { setMergeMode(false); setMergeTargetId(''); setMergeSourceIds([]); }} className="text-white/50 text-[9px] font-black uppercase">Cancel</button>
+                            </div>
+                            <label className="text-[9px] font-bold text-white/45 uppercase tracking-wide mb-1 block">Keep this active folder deck</label>
+                            <select value={mergeTargetId} disabled={editorBusy} onChange={e => setMergeTargetId(e.target.value)}
+                              className="w-full text-white font-bold text-sm rounded-xl px-3 py-3 mb-4" style={{ backgroundColor: '#17191f', border: '1px solid rgba(255,255,255,0.15)', outline: 'none' }}>
+                              <option value="">Choose a deck to keep</option>
+                              {(detailPlayer.decks || []).filter(deck => deck.inArchidektFolder && !deck.archived).map(deck => (
+                                <option key={deck.id} value={deck.id}>{deck.nickname?.trim() || deck.deck} · {deck.deck}</option>
+                              ))}
+                            </select>
+                            <span className="text-[9px] font-bold text-white/45 uppercase tracking-wide mb-2 block">Merge these out-of-folder decks into it</span>
+                            <div className="flex flex-col gap-2 mb-4">
+                              {(detailPlayer.decks || []).filter(deck => !deck.inArchidektFolder && String(deck.id) !== mergeTargetId).map(deck => (
+                                <label key={deck.id} className="flex items-center gap-3 text-white/80 text-[11px] font-bold rounded-xl px-3 py-2" style={{ background: 'rgba(255,255,255,0.05)' }}>
+                                  <input type="checkbox" checked={mergeSourceIds.includes(deck.id)} disabled={editorBusy}
+                                    onChange={e => setMergeSourceIds(current => e.target.checked ? [...current, deck.id] : current.filter(id => id !== deck.id))} />
+                                  <span>{deck.nickname?.trim() || deck.deck}{deck.archived ? ' · archived' : ''}</span>
+                                </label>
+                              ))}
+                              {!(detailPlayer.decks || []).some(deck => !deck.inArchidektFolder && String(deck.id) !== mergeTargetId)
+                                && <span className="text-white/35 text-[10px]">No decks outside folders are available to merge.</span>}
+                            </div>
+                            <button disabled={editorBusy || !mergeTargetId || !mergeSourceIds.length} onClick={() => mergeSelectedDecks(detailPlayer)}
+                              className="font-black uppercase text-[10px] px-5 py-3 rounded-full" style={{ ...BTN_PRIMARY, opacity: editorBusy || !mergeTargetId || !mergeSourceIds.length ? 0.45 : 1 }}>
+                              {editorBusy ? 'Merging…' : 'Merge Selected Decks'}
+                            </button>
+                            <p className="text-white/30 text-[9px] leading-relaxed mt-3">Game snapshots stay unchanged. Selected source deck records are removed after their game history is reassigned.</p>
+                          </div>
+                        )}
+
+                        {(detailPlayer.decks || []).some(deck => deck.archived) && (
+                          <button disabled={editorBusy} onClick={() => setShowArchivedDecks(value => !value)}
+                            className="font-black uppercase text-[10px] px-4 py-2 rounded-full self-start mb-3"
+                            style={{ background: 'rgba(255,255,255,0.08)', color: '#fff' }}>
+                            {showArchivedDecks ? 'Hide' : 'View'} Archived Decks ({(detailPlayer.decks || []).filter(deck => deck.archived).length})
+                          </button>
+                        )}
+
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 10 }}>
-                          {(detailPlayer.decks || []).map(d => (
+                          {(detailPlayer.decks || []).filter(d => showArchivedDecks || !d.archived).map(d => (
                             <div
                               key={d.id ?? d.deck}
                               role="button"

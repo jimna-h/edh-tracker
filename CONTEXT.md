@@ -363,7 +363,8 @@ not by re-deriving the transform math a fourth time.
 
 ### Endpoints
 
-- `GET /players` — all players + all decks (including excluded ones), pfp.
+- `GET /players` — all players + all decks (including excluded ones), pfp,
+  labeled folder configurations, and each deck's folder-membership state.
 - Manual decks remain editable and can optionally include an Archidekt deck ID.
   If a manual deck appears in a folder, sync reuses the same row and refreshes
   its Archidekt metadata. `is_manual` prevents folder removal from archiving it.
@@ -385,12 +386,18 @@ not by re-deriving the transform math a fourth time.
   folder apply is its own transaction, so a failure can leave a partial batch.
   Removing a folder removes only its memberships and archives folder-managed
   decks that no longer belong to any configured folder.
+- `POST /players/rename_folder` — set a player-facing label for a configured
+  folder without changing its ID or deck membership.
 - `POST /players/select_commander` — change the local image commander for a
   synced partner deck. The choice is retained on subsequent syncs while that
   commander remains in the deck.
 - `POST /players/set_deck_nickname` — update a deck's optional player-facing
   nickname. A blank nickname displays the Archidekt deck name.
 - `POST /players/set_deck_exclude` — retain the separate active-hidden toggle.
+- `POST /players/merge_decks` — move game-performance deck references from
+  selected decks outside all folders into one active folder member, then remove
+  the source deck rows in the same transaction. Participant snapshots and
+  winner-row IDs are preserved. Sources with folder memberships are rejected.
 - `GET /stats/data` — `{games: [...], performance: [...]}`, field names chosen
   to exactly match what the stats pages' fetch/normalize layer already
   expects (see "The stats pages" below) — read by the stats pages, not by
@@ -892,7 +899,7 @@ otherwise have silently disagreed with what it was supposed to be guarding.
 
 ## Service worker (`sw.js`)
 
-Currently `CACHE_NAME = 'mtg-tracker-v11'` (v11: remove mulligan stats UI; v10: escape database-backed text in stats pages; v9: archived-deck support; v8 preceded this; v7: new icons precached; v6 was the infinite-mana stats change; earlier bumped from `v4` when
+Currently `CACHE_NAME = 'mtg-tracker-v12'` (v12: stats date-range toggle; v11: remove mulligan stats UI; v10: escape database-backed text in stats pages; v9: archived-deck support; v8 preceded this; v7: new icons precached; v6 was the infinite-mana stats change; earlier bumped from `v4` when
 `stats-shared.js` was added to the precache list during the Postgres
 migration — a version bump is what actually triggers the install/activate
 cycle that deletes stale cache keys; just changing cached *content* without
@@ -1046,6 +1053,12 @@ none of these deliberate decisions gets accidentally re-litigated or reverted.
   or writes `game_performance.player_id`. Existing exact player-name matches
   are linked; unmatched historical participants remain snapshots with a NULL
   player reference.
+- **Multiple Archidekt folders and deck merge migration**: run
+  `scripts/migrations/010_multi_archidekt_folders_and_manual_decks.sql`
+  before deploying folder-membership sync or the duplicate-deck merge action.
+  **Folder names**: run `scripts/migrations/011_name_archidekt_folders.sql`
+  before deploying code that stores the names returned by Archidekt's folder
+  listing API.
 
 ## House rules for working on this codebase
 

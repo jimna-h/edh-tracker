@@ -137,20 +137,39 @@ class DeckLinkParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.ids = []
+        self.title_parts = []
+        self.in_title = False
 
     def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "title":
+            self.in_title = True
         if tag != "a":
             return
-        href = dict(attrs).get("href", "")
+        href = attributes.get("href", "")
         match = re.match(r"^(?:https?://(?:www\.)?archidekt\.com)?/decks/(\d+)(?:[/?#]|$)", href, re.IGNORECASE)
         if match and match.group(1) not in self.ids:
             self.ids.append(match.group(1))
 
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
 
-def fetch_archidekt_folder_deck_ids(folder_id):
-    """Fetch every direct deck in the public folder, with the snapshot repo's page fallback."""
+    def handle_data(self, data):
+        if self.in_title:
+            self.title_parts.append(data)
+
+    @property
+    def folder_name(self):
+        title = " ".join(" ".join(self.title_parts).split())
+        return re.sub(r"\s+-\s+Archidekt\s*$", "", title, flags=re.IGNORECASE).strip()
+
+
+def fetch_archidekt_folder_deck_ids(folder_id, include_name=False):
+    """Fetch direct deck IDs and, when requested, the folder's Archidekt name."""
     url = f"https://archidekt.com/api/decks/folders/{folder_id}/"
     ids = []
+    folder_name = ""
     seen_pages = set()
     try:
         while url:
@@ -160,6 +179,7 @@ def fetch_archidekt_folder_deck_ids(folder_id):
             data = fetch_json(url, {"archidekt.com", "www.archidekt.com"})
             if not isinstance(data, dict):
                 raise ValueError("Unexpected folder response")
+            folder_name = folder_name or (data.get("name", "").strip() if isinstance(data.get("name"), str) else "")
             decks = data.get("decks")
             if isinstance(decks, dict):
                 page_decks = decks.get("results")
@@ -176,7 +196,7 @@ def fetch_archidekt_folder_deck_ids(folder_id):
                 if deck_id not in ids:
                     ids.append(deck_id)
             url = urljoin(url, next_url) if next_url else None
-        return ids
+        return (ids, folder_name) if include_name else ids
     except (HTTPError, URLError, TimeoutError, ValueError, json.JSONDecodeError):
         # Public folder pages link direct decks and subfolders differently. Only
         # collect /decks/<id> links so nested folders are not followed.
@@ -189,7 +209,7 @@ def fetch_archidekt_folder_deck_ids(folder_id):
                 parser.feed(response.read().decode("utf-8", errors="replace"))
             if not parser.ids:
                 raise ValueError("No decks found; the folder may be private, empty, or unavailable")
-            return parser.ids
+            return (parser.ids, parser.folder_name) if include_name else parser.ids
         except Exception as error:
             raise ValueError("Could not read this public Archidekt folder") from error
 
@@ -263,10 +283,14 @@ def fetch_archidekt_deck(deck_id):
     }
 
 
-def folder_sync_snapshot(folder_id):
-    deck_ids = fetch_archidekt_folder_deck_ids(folder_id)
+def folder_sync_snapshot(folder_id, include_name=False):
+    listing = fetch_archidekt_folder_deck_ids(folder_id, include_name=True)
+    if isinstance(listing, tuple) and len(listing) == 2:
+        deck_ids, folder_name = listing
+    else:  # Keep simple patched/mocked callers compatible.
+        deck_ids, folder_name = listing, ""
     if not deck_ids:
-        return deck_ids, [], []
+        return (deck_ids, [], [], folder_name) if include_name else (deck_ids, [], [])
     decks, errors = [], []
     for deck_id in deck_ids:
         try:
@@ -274,14 +298,14 @@ def folder_sync_snapshot(folder_id):
         except Exception as error:
             print(f"Archidekt sync: deck {deck_id} could not be read: {error}")
             errors.append({"id": deck_id, "error": str(error)[:180]})
-    return deck_ids, decks, errors
+    return (deck_ids, decks, errors, folder_name) if include_name else (deck_ids, decks, errors)
 
 
 FOLDER_SYNC_PREVIEWS = {}
 FOLDER_SYNC_PREVIEW_TTL_SECONDS = 600
 
 
-def cache_folder_sync_preview(player_name, folder_id, listed_ids, imported, failures):
+def cache_folder_sync_preview(player_name, folder_id, listed_ids, imported, failures, folder_name=""):
     now = time.monotonic()
     for token, snapshot in list(FOLDER_SYNC_PREVIEWS.items()):
         if snapshot["expires_at"] <= now:
@@ -290,6 +314,7 @@ def cache_folder_sync_preview(player_name, folder_id, listed_ids, imported, fail
     FOLDER_SYNC_PREVIEWS[token] = {
         "player_name": player_name,
         "folder_id": folder_id,
+        "folder_name": folder_name,
         "listed_ids": list(listed_ids),
         "imported": imported,
         "failures": failures,
@@ -382,8 +407,14 @@ def get_players():
                 cur.execute("SELECT id, name, pfp_url FROM players ORDER BY id")
                 players = cur.fetchall()
 
-                cur.execute("SELECT player_id, folder_id FROM player_archidekt_folders ORDER BY player_id, id")
+                cur.execute("SELECT player_id, folder_id, folder_name FROM player_archidekt_folders ORDER BY player_id, id")
                 folders = cur.fetchall()
+                cur.execute("""
+                    SELECT f.player_id, fd.deck_id
+                    FROM player_archidekt_folders f
+                    JOIN archidekt_folder_decks fd ON fd.folder_config_id = f.id
+                """)
+                folder_deck_memberships = cur.fetchall()
 
                 cur.execute("""
                     SELECT id, owner_id, deck_name, nickname, art_url, art_url_partner, color_id, exclude, archived,
@@ -414,7 +445,16 @@ def get_players():
 
         folders_by_player = {}
         for folder in folders:
-            folders_by_player.setdefault(folder['player_id'], []).append(folder['folder_id'])
+            folders_by_player.setdefault(folder['player_id'], []).append({
+                "folderId": folder['folder_id'],
+                "name": folder['folder_name'] or f"Folder {folder['folder_id']}",
+            })
+        folder_decks_by_player = {}
+        for membership in folder_deck_memberships:
+            folder_decks_by_player.setdefault(membership['player_id'], set()).add(membership['deck_id'])
+        for player_id, owner_decks in decks_by_owner.items():
+            for deck in owner_decks:
+                deck['inArchidektFolder'] = deck['id'] in folder_decks_by_player.get(player_id, set())
 
         ordered_data = [{
             "player_name": p['name'],
@@ -641,8 +681,8 @@ def sync_player_folder():
         return jsonify({"error": "player_name required"}), 400
     if not folder_id:
         return jsonify({"error": "Enter an Archidekt folder ID or a URL like https://archidekt.com/folders/359477"}), 400
-
     try:
+        folder_name = ""
         cached_preview = get_folder_sync_preview(sync_token) if confirm and sync_token else None
         if cached_preview:
             if cached_preview['player_name'] != player_name or cached_preview['folder_id'] != folder_id:
@@ -650,14 +690,23 @@ def sync_player_folder():
             # Recheck folder membership, but reuse the already fetched deck details.
             # This halves detail requests across preview + apply and avoids applying
             # a stale membership list if the folder changed while confirmation was open.
-            current_ids = fetch_archidekt_folder_deck_ids(folder_id)
+            current_listing = fetch_archidekt_folder_deck_ids(folder_id, include_name=True)
+            if isinstance(current_listing, tuple) and len(current_listing) == 2:
+                current_ids, folder_name = current_listing
+            else:
+                current_ids = current_listing
             if set(current_ids) != set(cached_preview['listed_ids']):
                 return jsonify({"error": "This folder changed after the preview. Preview it again before syncing."}), 409
+            folder_name = folder_name or cached_preview.get('folder_name', '')
             listed_ids = cached_preview['listed_ids']
             imported = cached_preview['imported']
             failed_ids = cached_preview['failures']
         else:
-            listed_ids, imported, failed_ids = folder_sync_snapshot(folder_id)
+            snapshot = folder_sync_snapshot(folder_id, include_name=True)
+            if len(snapshot) == 4:
+                listed_ids, imported, failed_ids, folder_name = snapshot
+            else:
+                listed_ids, imported, failed_ids = snapshot
     except Exception as error:
         print(f"Archidekt folder sync failed for {player_name}: {error}")
         return jsonify({"error": str(error) or "Could not read this public Archidekt folder"}), 502
@@ -734,6 +783,7 @@ def sync_player_folder():
                 preview = {
                     "preview": not confirm,
                     "folder_id": folder_id,
+                    "folder_name": folder_name,
                     "listed": len(listed_ids),
                     "added": to_add,
                     "updated": to_update,
@@ -744,18 +794,20 @@ def sync_player_folder():
                 }
                 if not confirm:
                     preview['sync_token'] = cache_folder_sync_preview(
-                        player_name, folder_id, listed_ids, imported, failed_ids
+                        player_name, folder_id, listed_ids, imported, failed_ids, folder_name
                     )
                     return jsonify(preview)
 
                 # Apply the folder ID and deck reconciliation in one transaction.
                 if folder_config_id is None:
                     cur.execute("""
-                        INSERT INTO player_archidekt_folders (player_id, folder_id)
-                        VALUES (%s, %s) ON CONFLICT (player_id, folder_id) DO NOTHING
-                    """, (owner_id, folder_id))
+                        INSERT INTO player_archidekt_folders (player_id, folder_id, folder_name)
+                        VALUES (%s, %s, %s) ON CONFLICT (player_id, folder_id) DO NOTHING
+                    """, (owner_id, folder_id, folder_name or f"Folder {folder_id}"))
                     cur.execute("SELECT id FROM player_archidekt_folders WHERE player_id = %s AND folder_id = %s", (owner_id, folder_id))
                     folder_config_id = cur.fetchone()['id']
+                elif folder_name:
+                    cur.execute("UPDATE player_archidekt_folders SET folder_name = %s WHERE id = %s", (folder_name, folder_config_id))
                 cur.execute("DELETE FROM archidekt_folder_decks WHERE folder_config_id = %s AND deck_id = ANY(%s)",
                             (folder_config_id, list(current_folder_deck_ids - {row['id'] for deck_id, row in existing_by_archidekt_id.items() if deck_id in listed_ids})))
                 cur.execute("""
@@ -857,6 +909,76 @@ def remove_player_folder():
         return jsonify({"status": "success"})
     except Exception as error:
         print(f"Error removing Archidekt folder for {player_name}: {error}")
+        return server_error()
+
+
+@app.route('/players/merge_decks', methods=['POST'])
+def merge_player_decks():
+    """Move selected out-of-folder deck history to one active folder deck."""
+    data = request.json or {}
+    player_name = (data.get('player_name') or '').strip()
+    target_deck_id = data.get('target_deck_id')
+    source_deck_ids = data.get('source_deck_ids')
+    if (not player_name or not isinstance(target_deck_id, int) or isinstance(target_deck_id, bool)
+            or not isinstance(source_deck_ids, list) or not source_deck_ids
+            or any(not isinstance(deck_id, int) or isinstance(deck_id, bool) for deck_id in source_deck_ids)):
+        return jsonify({"error": "player_name, target_deck_id, and source_deck_ids are required"}), 400
+    if target_deck_id in source_deck_ids or len(set(source_deck_ids)) != len(source_deck_ids):
+        return jsonify({"error": "Choose a distinct target deck and unique source decks"}), 400
+
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM players WHERE name = %s FOR UPDATE", (player_name,))
+                player = cur.fetchone()
+                if player is None:
+                    return jsonify({"error": "Player not found"}), 404
+                owner_id = player['id']
+
+                cur.execute("""
+                    SELECT d.id, d.deck_name, d.archived, d.is_manual,
+                           EXISTS (SELECT 1 FROM archidekt_folder_decks fd WHERE fd.deck_id = d.id) AS in_folder
+                    FROM decks d
+                    WHERE d.id = %s AND d.owner_id = %s
+                    FOR UPDATE OF d
+                """, (target_deck_id, owner_id))
+                target = cur.fetchone()
+                if target is None:
+                    return jsonify({"error": "Target deck not found for this player"}), 404
+                if not target['in_folder'] or target['archived']:
+                    return jsonify({"error": "The deck to keep must be an active deck currently managed by an Archidekt folder"}), 409
+
+                cur.execute("""
+                    SELECT d.id, d.deck_name, d.is_manual,
+                           EXISTS (SELECT 1 FROM archidekt_folder_decks fd WHERE fd.deck_id = d.id) AS in_folder
+                    FROM decks d
+                    WHERE d.owner_id = %s AND d.id = ANY(%s)
+                    FOR UPDATE OF d
+                """, (owner_id, source_deck_ids))
+                sources = cur.fetchall()
+                if len(sources) != len(source_deck_ids):
+                    return jsonify({"error": "One or more source decks do not belong to this player"}), 404
+                if any(source['in_folder'] for source in sources):
+                    return jsonify({"error": "Source decks must be outside all Archidekt folders"}), 409
+
+                history_rows = 0
+                source_names = []
+                for source in sources:
+                    cur.execute("UPDATE game_performance SET deck_id = %s WHERE deck_id = %s", (target_deck_id, source['id']))
+                    history_rows += cur.rowcount
+                    cur.execute("DELETE FROM decks WHERE id = %s AND owner_id = %s", (source['id'], owner_id))
+                    if cur.rowcount != 1:
+                        raise RuntimeError("A source deck could not be removed after its history was moved")
+                    source_names.append(source['deck_name'])
+            conn.commit()
+        return jsonify({
+            "status": "success",
+            "target_deck": target['deck_name'],
+            "merged_decks": source_names,
+            "history_rows": history_rows,
+        })
+    except Exception as error:
+        print(f"Error merging decks for {player_name}: {error}")
         return server_error()
 
 
