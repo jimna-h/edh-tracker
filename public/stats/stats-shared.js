@@ -231,7 +231,8 @@ function normalizeStatsData(statsData, playersData){
   const { map: pfpMap, activeDecksByOwner, archivedDecksByOwner, ownedDecksByOwner, deckColorFromSheet, deckNameById } = buildPlayerDeckMaps(playersData);
 
   perf.forEach(p => {
-    p.Opening_Lands = parseFloat(p.Opening_Lands) || null;
+    const openingLands = p.Opening_Lands == null || p.Opening_Lands === '' ? null : Number(p.Opening_Lands);
+    p.Opening_Lands = Number.isFinite(openingLands) ? openingLands : null;
     const lands = p.End_Lands == null || p.End_Lands === '' ? null : Number(p.End_Lands);
     const otherSources = p.End_Other_Mana_Sources == null || p.End_Other_Mana_Sources === '' ? null : Number(p.End_Other_Mana_Sources);
     p.End_Lands = Number.isFinite(lands) ? lands : null;

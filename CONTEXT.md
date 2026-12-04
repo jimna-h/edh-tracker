@@ -62,7 +62,7 @@ menu. See "The stats pages" below.
   `favicon-48.png`, all generated from the Sylvan Library art. (`favicon.svg` was
   Vite's default logo and is gone.)
 - `public/sw.js` (served from domain root) — service worker. Currently at
-  `CACHE_NAME = 'mtg-tracker-v11'`.
+  `CACHE_NAME = 'mtg-tracker-v13'`.
 - `public/stats/index.html`, `public/stats/player.html`, `public/stats/deck.html` —
   the stats pages, living inside this same repo/deployment (moved here
   specifically so the Tracker's service worker can cache them and so linking to
@@ -303,7 +303,10 @@ not by re-deriving the transform math a fourth time.
 - `games(id, winner_performance_id -> game_performance.id,
   turn_count, played_at)` — mulligan data is no longer collected or stored.
   `id` keeps the old human-readable
-  `G-YYYYMMDD-xxxxxxxx` format. The winner is a reference to that game's
+  `G-YYYYMMDD-<UUID>` format. New clients send a stable submission UUID so
+  retrying an uncertain request returns the original game instead of logging
+  it twice; older queued submissions without that UUID still use a server ID.
+  The winner is a reference to that game's
   performance row, so winner name, deck, and seat are stored once in the
   point-in-time participant snapshot. The stats API still returns the same
   `Winner_*` fields by joining that row, plus the winning performance ID so
@@ -311,8 +314,7 @@ not by re-deriving the transform math a fourth time.
   `game_performance.turn_died` is not
   reliable enough to determine historical winners; the reference preserves the
   explicit winner source without duplicating its name/deck/seat. Being a real
-  primary key means a duplicate submission now fails cleanly with a
-  `UniqueViolation` instead of silently double-logging.
+  primary key plus stable submission IDs prevents duplicate logging on retries.
 - `game_performance(id, game_id -> games.id, player_id -> players.id [nullable],
   deck_id -> decks.id [nullable], seat_position, turn_died, start_lands, lands,
   other_mana_sources, lands_infinite, other_mana_sources_infinite, player, deck,
@@ -348,9 +350,9 @@ not by re-deriving the transform math a fourth time.
     FALSE): a deck "went infinite" on that count. The frontend's end-of-game
     picker has an ∞ toggle that sends the string `'infinite'` instead of a
     number; `/submit` stores count `NULL` + flag `TRUE`, so a huge sentinel
-    number never skews averages. Stats pages exclude any infinite game from
-    "Mana / turn" and show a separate "Went infinite ×N" tile (player + deck
-    pages). Added via `scripts/migrations/001_infinite_mana.sql` — the
+    number never skews averages. Stats pages show separate lands-per-turn and
+    other-sources-per-turn averages, excluding an infinite game only from the
+    matching category. Added via `scripts/migrations/001_infinite_mana.sql` — the
     migration must run **before** deploying the `main.py` that reads these
     columns, since `/stats/data` and `/submit` both reference them. Migration
     `008_other_mana_sources.sql` combines the former rocks+dorks count into
@@ -899,7 +901,7 @@ otherwise have silently disagreed with what it was supposed to be guarding.
 
 ## Service worker (`sw.js`)
 
-Currently `CACHE_NAME = 'mtg-tracker-v12'` (v12: stats date-range toggle; v11: remove mulligan stats UI; v10: escape database-backed text in stats pages; v9: archived-deck support; v8 preceded this; v7: new icons precached; v6 was the infinite-mana stats change; earlier bumped from `v4` when
+Currently `CACHE_NAME = 'mtg-tracker-v13'` (v13: split lands and other-source stats; v12: stats date-range toggle; v11: remove mulligan stats UI; v10: escape database-backed text in stats pages; v9: archived-deck support; v8 preceded this; v7: new icons precached; v6 was the infinite-mana stats change; earlier bumped from `v4` when
 `stats-shared.js` was added to the precache list during the Postgres
 migration — a version bump is what actually triggers the install/activate
 cycle that deletes stale cache keys; just changing cached *content* without

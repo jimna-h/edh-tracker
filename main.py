@@ -3,7 +3,7 @@ from flask_cors import CORS
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from psycopg.errors import RestrictViolation
+from psycopg.errors import RestrictViolation, UniqueViolation
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import hmac
@@ -539,9 +539,15 @@ def submit_stats():
             played_at = datetime.fromisoformat(raw_ts.replace('Z', '+00:00')).astimezone(LOCAL_TZ)
         except (ValueError, TypeError, AttributeError):
             played_at = datetime.now(LOCAL_TZ)
+        submission_id = data.get('submission_id')
+        if submission_id is not None:
+            try:
+                submission_id = uuid.UUID(str(submission_id)).hex
+            except (ValueError, AttributeError, TypeError):
+                return jsonify({"error": "submission_id must be a UUID"}), 400
         # Date part from the game's own local time - the server clock is UTC, which used
         # to stamp evening games with the next day's date.
-        game_id = f"G-{played_at.strftime('%Y%m%d')}-{str(uuid.uuid4())[:8]}"
+        game_id = f"G-{played_at.strftime('%Y%m%d')}-{submission_id or uuid.uuid4().hex}"
 
         # Find the winner (turn_died == 'win')
         winner = next((p for p in data['players'] if p['turn_died'] == 'win'), data['players'][0])
@@ -551,11 +557,15 @@ def submit_stats():
                 cur.execute("""
                 INSERT INTO games (id, turn_count, played_at)
                     VALUES (%s, %s, %s)
+                    ON CONFLICT (id) DO NOTHING
+                    RETURNING id
                 """, (
                     game_id,
                     data.get('turn', 0),
                     played_at,
                 ))
+                if cur.fetchone() is None:
+                    return jsonify({"status": "success", "game_id": game_id, "duplicate": True})
 
                 winner_performance_id = None
                 for p in data['players']:
@@ -612,7 +622,7 @@ def submit_stats():
                              start_lands, lands, other_mana_sources,
                              lands_infinite, other_mana_sources_infinite,
                              player, deck, deck_owner, colors, art_url)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                         RETURNING id
                     """, (
                         game_id,
@@ -652,18 +662,26 @@ def submit_stats():
 @app.route('/players/add_player', methods=['POST'])
 def add_player():
     try:
-        data = request.json
-        player_name = data.get('player_name', '').strip()
+        data = request.json or {}
+        player_name = data.get('player_name', '')
+        if not isinstance(player_name, str):
+            return jsonify({"error": "player_name must be text"}), 400
+        player_name = player_name.strip()
         if not player_name:
             return jsonify({"error": "player_name required"}), 400
         with get_db_connection() as conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM players WHERE lower(btrim(name)) = lower(btrim(%s)) LIMIT 1", (player_name,))
+                if cur.fetchone():
+                    return jsonify({"error": "A player with this name already exists."}), 409
                 cur.execute(
                     "INSERT INTO players (name, pfp_url) VALUES (%s, '')",
                     (player_name,),
                 )
             conn.commit()
         return jsonify({"status": "success"})
+    except UniqueViolation:
+        return jsonify({"error": "A player with this name already exists."}), 409
     except Exception as e:
         print(f"Error adding player: {e}")
         return server_error()
@@ -681,9 +699,13 @@ def sync_player_folder():
         return jsonify({"error": "player_name required"}), 400
     if not folder_id:
         return jsonify({"error": "Enter an Archidekt folder ID or a URL like https://archidekt.com/folders/359477"}), 400
+    if confirm and not sync_token:
+        return jsonify({"error": "Preview this folder before applying a sync."}), 400
     try:
         folder_name = ""
         cached_preview = get_folder_sync_preview(sync_token) if confirm and sync_token else None
+        if confirm and cached_preview is None:
+            return jsonify({"error": "This sync preview expired or is unavailable. Preview the folder again."}), 409
         if cached_preview:
             if cached_preview['player_name'] != player_name or cached_preview['folder_id'] != folder_id:
                 return jsonify({"error": "This sync preview belongs to a different player or folder. Preview again."}), 400
@@ -1159,7 +1181,9 @@ def update_deck():
                     return jsonify({"error": "Player not found"}), 404
 
                 cur.execute("""
-                    SELECT id, is_manual, archidekt_deck_id FROM decks
+                    SELECT id, is_manual, archidekt_deck_id,
+                           EXISTS (SELECT 1 FROM archidekt_folder_decks fd WHERE fd.deck_id = decks.id) AS in_folder
+                    FROM decks
                     WHERE owner_id = %s AND deck_name = %s
                     LIMIT 1
                 """, (player['id'], original_deck))
@@ -1168,6 +1192,8 @@ def update_deck():
                     return jsonify({"error": "Deck not found"}), 404
                 if not current_deck['is_manual']:
                     return jsonify({"error": "Folder-synced deck details are managed by Archidekt. You can still edit its nickname, visibility, and commander art."}), 409
+                if current_deck['in_folder']:
+                    return jsonify({"error": "Deck details cannot be edited while this deck is in an Archidekt folder. Remove it from the folder first."}), 409
 
                 archidekt_id = parse_archidekt_deck_id(data.get('archidekt', ''))
                 if archidekt_id:

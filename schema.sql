@@ -91,7 +91,7 @@ CREATE TABLE game_performance (
 -- The winner is one of this game's performance rows. Keeping a single reference
 -- avoids copying winner name, deck, and seat into the games row.
 ALTER TABLE games
-    ADD CONSTRAINT games_winner_performance_same_                 gc  game_fkey
+    ADD CONSTRAINT games_winner_performance_same_game_fkey
     FOREIGN KEY (id, winner_performance_id)
     REFERENCES game_performance(game_id, id)
     DEFERRABLE INITIALLY DEFERRED;

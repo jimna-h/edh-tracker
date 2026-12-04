@@ -4,6 +4,12 @@ import { API_BASE, SUBMIT_URL, PASSCODE_KEY, loadPasscode, writeHeaders, isPerma
 import { BTN_PRIMARY, BTN_SECONDARY, BTN_DANGER, BTN_DANGER_SOFT, DialogContext, useDialog, AppDialog } from './components/AppDialog.jsx';
 
 // --- STYLING CONSTANTS ---
+const createSubmissionId = () => globalThis.crypto?.randomUUID?.()
+  || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
+    const random = Math.floor(Math.random() * 16);
+    return (char === 'x' ? random : (random & 0x3) | 0x8).toString(16);
+  });
+
 const textShadowStyle = { 
   textShadow: '0px 2px 10px rgba(0,0,0,0.9), 0px 0px 20px rgba(0,0,0,0.5)' 
 };
@@ -45,6 +51,7 @@ const ColorPicker = ({ selected = [], onToggle }) => {
             onClick={(e) => { e.stopPropagation(); onToggle(c.id); }}
             style={{ 
               backgroundColor: c.bg,
+              color: c.id === 'W' ? '#1f2937' : '#ffffff',
               width: 'clamp(40px, 8vw, 70px)', 
               height: 'clamp(40px, 8vw, 70px)',
               minWidth: 'clamp(40px, 8vw, 70px)'
@@ -308,6 +315,15 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
   const playerEntry = playerDataMap.find(p => p.player_name === seat.name) || { decks: [], pfp: '' };
   const rawDecks = (playerEntry.decks || []).filter(d => !d.exclude && !d.archived);
   const decks = rawDecks.map(d => ({ ...d, name: d.nickname?.trim() || d.deck }));
+  const guestSources = tableSeats.flatMap((source, sourceId) => sourceId !== id && source.name === 'Guest'
+    ? [{ source, sourceId }]
+    : []);
+  const guestSourceOptions = guestSources.map(({ source, sourceId }) => ({
+    name: guestSources.length === 1 ? 'Guest' : `Guest · Seat ${source.order || sourceId + 1}`,
+    artUrl: source.artUrl,
+    isGuest: true,
+    guestDeck: source,
+  }));
   useEffect(() => {
     if (firstSeatIndex !== null && seat.order !== '' && step === 0) {
       setStep(seat.name ? 2 : 1);
@@ -323,24 +339,33 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
     } else if (step === 2) {
       onUpdate(id, 'name', '');
       onUpdate(id, 'playerId', null);
+      onUpdate(id, 'deck', '');
       onUpdate(id, 'deckId', null);
-      setStep(1);
-    } else if (step === 3 || step === 4 || step === 5 || step === 6 || step === 8) {
+      onUpdate(id, 'deckOwner', '');
       onUpdate(id, 'artUrl', '');
+      onUpdate(id, 'artUrlPartner', '');
       onUpdate(id, 'colors', '');
-      if (step === 3) onUpdate(id, 'deckId', null);
-      if (step === 6) {
-        onUpdate(id, 'deckOwner', '');
-        onUpdate(id, 'deckId', null);
-        setStep(1);
-      } else if (step === 5) {
-        onUpdate(id, 'deckOwner', '');
-        setStep(2);
-      } else if (step === 4 && seat.deckOwner) {
-        setStep(5);
-      } else {
-        setStep(2);
-      }
+      setStep(1);
+    } else if (step === 3) {
+      onUpdate(id, 'artUrl', '');
+      onUpdate(id, 'artUrlPartner', '');
+      onUpdate(id, 'colors', '');
+      onUpdate(id, 'deckId', null);
+      setStep(seat.deckOwner ? (seat.deckOwner === 'Guest' ? 5 : 6) : 2);
+    } else if (step === 4) {
+      onUpdate(id, 'artUrl', '');
+      onUpdate(id, 'artUrlPartner', '');
+      onUpdate(id, 'colors', '');
+      if (seat.deckOwner && seat.deckOwner !== 'Guest') setStep(6);
+      else if (seat.deckOwner === 'Guest') setStep(5);
+      else setStep(2);
+    } else if (step === 5) {
+      onUpdate(id, 'deckOwner', '');
+      setStep(2);
+    } else if (step === 6) {
+      setStep(5);
+    } else if (step === 8) {
+      setStep(4);
     } else {
       setStep(Math.max(0, step - 1));
     }
@@ -364,19 +389,24 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
           <SelectionCarousel axisSwapped={axisSwapped}
             title={`Seat ${seat.order}`} 
             isFlipped={isFlipped} 
-            options={players}
+            options={[...players, { name: 'Guest', isGuest: true }]}
             twoRows
             onBack={handleBack} 
-            extraButton={
-              <button onClick={() => { onUpdate(id, 'name', 'Guest'); onUpdate(id, 'playerId', null); onUpdate(id, 'deckId', null); onUpdate(id, 'pfpUrl', ''); setStep(2); }}
-                className="px-6 md:px-8 py-1 md:py-2 bg-white/10 rounded-full text-[10px] md:text-[12px] font-black uppercase tracking-widest text-white hover:bg-white/20 transition-colors backdrop-blur-sm whitespace-nowrap">
-                + Guest
-              </button>
-            }
             onSelect={(val) => { 
+              if (val.isGuest) {
+                onUpdate(id, 'name', 'Guest'); onUpdate(id, 'playerId', null); onUpdate(id, 'deck', '');
+                onUpdate(id, 'deckId', null); onUpdate(id, 'deckOwner', ''); onUpdate(id, 'pfpUrl', '');
+                onUpdate(id, 'artUrl', ''); onUpdate(id, 'artUrlPartner', ''); onUpdate(id, 'colors', '');
+                setTempColors([]);
+                setStep(2);
+                return;
+              }
               onUpdate(id, 'name', val.name); 
               onUpdate(id, 'playerId', val.playerId ?? null);
+              onUpdate(id, 'deck', '');
               onUpdate(id, 'deckId', null);
+              onUpdate(id, 'deckOwner', '');
+              onUpdate(id, 'artUrl', ''); onUpdate(id, 'artUrlPartner', ''); onUpdate(id, 'colors', '');
               onUpdate(id, 'pfpUrl', val.artUrl); 
               setStep(2); 
             }} 
@@ -400,12 +430,18 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
                   if (seat.name === 'Guest') {
                     onUpdate(id, 'deck', '');
                     onUpdate(id, 'deckId', null);
+                    onUpdate(id, 'deckOwner', '');
+                    onUpdate(id, 'artUrl', ''); onUpdate(id, 'artUrlPartner', ''); onUpdate(id, 'colors', '');
+                    setTempColors([]);
                     setStep(4);
                   } else {
                     const deckName = await dialogs.prompt({ title: 'Other Deck', message: "A deck that isn't in your list.", placeholder: 'Deck name', confirmLabel: 'Next', autoCapitalize: 'words' });
                     if (deckName === null) return;
                     onUpdate(id, 'deck', deckName.trim() || "Other");
                     onUpdate(id, 'deckId', null);
+                    onUpdate(id, 'deckOwner', '');
+                    onUpdate(id, 'artUrl', ''); onUpdate(id, 'artUrlPartner', ''); onUpdate(id, 'colors', '');
+                    setTempColors([]);
                     setStep(4);
                   }
                 }}
@@ -417,6 +453,7 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
             onSelect={(val) => { 
               onUpdate(id, 'deck', val.nickname?.trim() || val.deck);
               onUpdate(id, 'deckId', val.id ?? null);
+              onUpdate(id, 'deckOwner', '');
               onUpdate(id, 'artUrl', val.artUrl); 
               onUpdate(id, 'artUrlPartner', val.artUrlPartner || '');
               onUpdate(id, 'colors', val.colors || ''); 
@@ -438,10 +475,10 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
               <button onClick={() => {
                 const colorStr = tempColors.join('');
                 onUpdate(id, 'colors', colorStr);
-                // For guests, use colors as deck name
-                if (seat.name === 'Guest') onUpdate(id, 'deck', colorStr || 'Guest');
+                // Anonymous Guest decks are represented by their colors, not a typed name.
+                if (seat.name === 'Guest' || seat.deckOwner === 'Guest') onUpdate(id, 'deck', colorStr || 'Guest');
                 setStep(8); // partner toggle
-              }} className="flex-1 px-6 md:px-8 py-3 md:py-4 bg-white text-black rounded-full text-[10px] md:text-[12px] font-black uppercase tracking-widest hover:bg-white/90 transition-colors shadow-2xl whitespace-nowrap">
+              }} style={{ backgroundColor: '#ffffff', color: '#000000', border: 'none' }} className="flex-1 px-6 md:px-8 py-3 md:py-4 bg-white text-black rounded-full text-[10px] md:text-[12px] font-black uppercase tracking-widest hover:bg-white/90 transition-colors shadow-2xl whitespace-nowrap">
                 Confirm
               </button>
             </div>
@@ -472,23 +509,18 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
             title="Borrow From?" 
             isFlipped={isFlipped} 
             options={[
-              ...tableSeats.flatMap((source, sourceId) => sourceId !== id && source.name === 'Guest'
-                ? [{
-                    name: `Guest · Seat ${source.order || sourceId + 1}`,
-                    artUrl: source.artUrl,
-                    isGuest: true,
-                    guestDeck: source,
-                  }]
-                : []),
+              ...guestSourceOptions,
               ...playerDataMap.filter(p => p.player_name !== seat.name).map(p => ({ name: p.player_name, artUrl: p.pfp })),
             ]}
             twoRows
             onBack={handleBack} 
             onSelect={(val) => { 
               if (val.isGuest) {
-                onUpdate(id, 'deckOwner', 'Guest');
+                // Preserve the underlying deck identity if this Guest is borrowing
+                // a tracked deck; otherwise the deck is Guest's anonymous Other.
+                onUpdate(id, 'deckOwner', val.guestDeck.deckOwner || 'Guest');
                 onUpdate(id, 'deck', val.guestDeck.deck || val.guestDeck.colors || 'Guest');
-                onUpdate(id, 'deckId', null);
+                onUpdate(id, 'deckId', val.guestDeck.deckId ?? null);
                 onUpdate(id, 'artUrl', val.guestDeck.artUrl || '');
                 onUpdate(id, 'artUrlPartner', val.guestDeck.artUrlPartner || '');
                 onUpdate(id, 'colors', val.guestDeck.colors || '');
@@ -588,9 +620,16 @@ const SetupQuadrantInner = ({ id, seat, tableSeats, isFlipped, axisSwapped = fal
 // Only re-render a seat's setup screen when its OWN data actually changes -
 // prevents unrelated seats from re-rendering (and their scroll position
 // resetting) whenever any other seat updates.
+const sameGuestSources = (previousSeats, nextSeats) => {
+  const previousGuests = previousSeats.filter(seat => seat.name === 'Guest');
+  const nextGuests = nextSeats.filter(seat => seat.name === 'Guest');
+  return previousGuests.length === nextGuests.length
+    && previousGuests.every((seat, index) => seat === nextGuests[index]);
+};
+
 const SetupQuadrant = React.memo(SetupQuadrantInner, (prev, next) => (
   prev.seat === next.seat &&
-  prev.tableSeats === next.tableSeats &&
+  sameGuestSources(prev.tableSeats, next.tableSeats) &&
   prev.isFlipped === next.isFlipped &&
   prev.axisSwapped === next.axisSwapped &&
   prev.playerDataMap === next.playerDataMap &&
@@ -1293,7 +1332,16 @@ export default function App() {
   const [gameStarted, setGameStarted] = useState(() => cachedGame.gameStarted ?? false);
   const [turn, setTurn] = useState(() => cachedGame.turn ?? 1);
   const [playerDataMap, setPlayerDataMap] = useState([]);
-  const [pendingGames, setPendingGames] = useState(() => loadJSONArray('pending_mtg_games'));
+  const [pendingGames, setPendingGames] = useState(() => {
+    let changed = false;
+    const loaded = loadJSONArray('pending_mtg_games').map(game => {
+      if (game.submission_id) return game;
+      changed = true;
+      return { ...game, submission_id: createSubmissionId() };
+    });
+    if (changed) safeSetItem('pending_mtg_games', JSON.stringify(loaded));
+    return loaded;
+  });
   const [pendingEdits, setPendingEdits] = useState(() => loadJSONArray('pending_mtg_edits'));
   const [isSyncingEdits, setIsSyncingEdits] = useState(false);
   const syncPendingRef = useRef(() => {});
@@ -2021,7 +2069,7 @@ export default function App() {
           // Mark synced in place rather than removing it - kept locally as a record until
           // manually cleared (see Settings), instead of auto-deleting on success.
           setPendingGames(prev => {
-            const updated = prev.map(pg => pg.timestamp === g.timestamp ? { ...pg, synced: true } : pg);
+            const updated = prev.map(pg => pg.submission_id === g.submission_id ? { ...pg, synced: true } : pg);
             safeSetItem('pending_mtg_games', JSON.stringify(updated));
             return updated;
           });
@@ -2056,7 +2104,7 @@ export default function App() {
       : { title: 'Delete Game?', message: "This game hasn't synced yet, so it will never reach the shared stats. This can't be undone.", confirmLabel: 'Delete', destructive: true });
     if (!ok) return;
     setPendingGames(prev => {
-      const updated = prev.filter(pg => pg.timestamp !== g.timestamp);
+      const updated = prev.filter(pg => pg.submission_id !== g.submission_id);
       safeSetItem('pending_mtg_games', JSON.stringify(updated));
       return updated;
     });
@@ -2067,6 +2115,7 @@ export default function App() {
     submittingRef.current = true;
 
     const gameData = {
+      submission_id: createSubmissionId(),
       timestamp: new Date().toISOString(),
       turn,
       synced: false,
@@ -3023,7 +3072,7 @@ export default function App() {
                     {sorted.map((g) => {
                       const winner = (g.players || []).find(p => p.turn_died === 'win');
                       return (
-                        <div key={g.timestamp} style={{ backgroundColor: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 16, padding: 14 }}>
+                        <div key={g.submission_id || g.timestamp} style={{ backgroundColor: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 16, padding: 14 }}>
                           <div className="flex items-center justify-between mb-2">
                             <span className="text-white/50 font-bold text-[12px]">{fmtWhen(g.timestamp)}</span>
                             <span

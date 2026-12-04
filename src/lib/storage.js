@@ -13,10 +13,16 @@ export const loadCachedGame = () => {
     const raw = localStorage.getItem(LIVE_GAME_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     // A saved game with unusable seats would crash every render (and every reload) -
     // treat it as no saved game instead.
-    if (parsed.seats !== undefined && !(Array.isArray(parsed.seats) && parsed.seats.length === 4)) return null;
+    if (parsed.seats !== undefined && !(
+      Array.isArray(parsed.seats)
+      && parsed.seats.length === 4
+      && parsed.seats.every(seat => seat && typeof seat === 'object' && !Array.isArray(seat)
+        && typeof seat.name === 'string'
+        && seat.stats && typeof seat.stats === 'object' && !Array.isArray(seat.stats))
+    )) return null;
     return parsed;
   } catch (e) {
     return null;
@@ -33,7 +39,9 @@ export const loadJSONArray = (key) => {
     const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed)
+      ? parsed.filter(item => item && typeof item === 'object' && !Array.isArray(item))
+      : [];
   } catch (e) {
     return [];
   }

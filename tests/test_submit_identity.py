@@ -10,6 +10,7 @@ class FakeCursor:
     def __init__(self):
         self.performance_rows = []
         self.winner_links = []
+        self.game_ids = set()
         self.next_row = None
 
     def __enter__(self):
@@ -44,13 +45,19 @@ class FakeCursor:
                 # A real player may happen to use the reserved-looking label.
                 self.next_row = {"id": 8}
         elif sql.startswith("INSERT INTO game_performance"):
+            if sql.count("%s") != len(params):
+                raise AssertionError(
+                    f"game_performance INSERT has {sql.count('%s')} placeholders for {len(params)} parameters"
+                )
             columns = sql.split("(", 1)[1].split(")", 1)[0].replace(" ", "").split(",")
             self.performance_rows.append(dict(zip(columns, params)))
             self.next_row = {"id": len(self.performance_rows)}
         elif sql.startswith("UPDATE games SET winner_performance_id = %s"):
             self.winner_links.append(params)
         elif sql.startswith("INSERT INTO games"):
-            pass
+            if params[0] not in self.game_ids:
+                self.game_ids.add(params[0])
+                self.next_row = {"id": params[0]}
         else:
             raise AssertionError(f"Unexpected SQL in submit test: {sql}")
 
@@ -125,6 +132,27 @@ class SubmitIdentityTests(unittest.TestCase):
         self.assertEqual(guest["deck"], "Dragon Nickname")
         self.assertEqual(guest["deck_owner"], "Alice")
         self.assertEqual(conn.fake_cursor.winner_links[0][0], 1)
+
+    def test_retry_with_same_submission_id_does_not_duplicate_game(self):
+        fake_connection = FakeConnection()
+        payload = {
+            "timestamp": "2026-11-04T12:00:00Z",
+            "submission_id": "58fe6775-4ee4-45ef-8718-114b231f2ab1",
+            "turn": 8,
+            "players": [self.player("Alice", "Dragon Deck", "Alice", deck_id=100, player_id=7, turn_died="win")],
+        }
+        with patch.dict(os.environ, {"WRITE_PASSCODE": "test-passcode"}), patch(
+            "main.get_db_connection", return_value=fake_connection
+        ):
+            client = main.app.test_client()
+            first = client.post("/submit", json=payload, headers={"X-Write-Passcode": "test-passcode"})
+            second = client.post("/submit", json=payload, headers={"X-Write-Passcode": "test-passcode"})
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.get_json()["game_id"], second.get_json()["game_id"])
+        self.assertEqual(len(fake_connection.fake_cursor.game_ids), 1)
+        self.assertEqual(len(fake_connection.fake_cursor.performance_rows), 1)
 
     def test_submit_combines_legacy_queued_rocks_and_dorks(self):
         player = self.player("Alice", "Dragon Deck", "Alice", deck_id=100, player_id=7, turn_died="win")
@@ -389,6 +417,23 @@ class FolderSyncWriteTests(unittest.TestCase):
         self.assertEqual(activate_params, (1, [10]))
         _, archive_params = connection.fake_cursor.archive_update
         self.assertEqual(archive_params, (1, [11]))
+
+
+class FolderPreviewTokenTests(unittest.TestCase):
+    def test_expired_confirmation_token_requires_a_new_preview(self):
+        with patch.dict(os.environ, {"WRITE_PASSCODE": "test-passcode"}), patch(
+            "main.get_folder_sync_preview", return_value=None
+        ), patch("main.folder_sync_snapshot", side_effect=AssertionError("must not resync without a preview")), patch(
+            "main.get_db_connection", side_effect=AssertionError("must not write without a preview")
+        ):
+            response = main.app.test_client().post(
+                "/players/sync_folder",
+                json={"player_name": "Alice", "folder_id": "99", "confirm": True, "sync_token": "expired"},
+                headers={"X-Write-Passcode": "test-passcode"},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Preview the folder again", response.get_json()["error"])
 
 
 if __name__ == "__main__":
